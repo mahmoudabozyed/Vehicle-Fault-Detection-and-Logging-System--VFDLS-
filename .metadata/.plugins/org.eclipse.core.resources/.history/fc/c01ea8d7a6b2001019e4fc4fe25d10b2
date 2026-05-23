@@ -1,0 +1,161 @@
+/******************************************************************************
+ *
+ * Module: Control ECU (Simplified & Fixed)
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ * Description: Vehicle Fault Detection - Control ECU
+ *
+ *******************************************************************************/
+
+#include "../MCAL/GPIO/std_type.h"
+#include "../MCAL/GPIO/common_macros.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/ADC/ADC.h"
+#include "../MCAL/TWI/TWI.h"
+#include "../HAL/ULTRASONIC/ULTRASONIC.h"
+#include "../HAL/LM35/LM35.h"
+#include "../HAL/DCMOTOR/DCMotor.h"
+#include "../HAL/EXTERNAL_EEPROM/external_eeprom.h"
+#include <avr/io.h>
+#include <util/delay.h>
+
+/* ---------------- Definitions ---------------- */
+#define WINDOW_CLOSED            0
+#define WINDOW_OPENED            1
+
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+#define TEMP_FAULT_ADDR  0x01   // EEPROM start for temp fault
+#define DIST_FAULT_ADDR  0x05   // EEPROM start for distance fault
+
+/* ---------------- Main ---------------- */
+int main(void)
+{
+	/* Configurations */
+	TWI_ConfigType TWI_Config = {0x02, TWI_BIT_RATE_400K};
+	UART_ConfigType UART_Config = {UART_8_BIT_DATA, UART_PARITY_DISABLED, UART_1_STOP_BIT, UART_BAUD_9600};
+	ADC_ConfigType ADC_Config = {ADC_REF_AVCC, ADC_PRESCALER_128};
+
+	/* Variables */
+	uint8 command = 0;
+	uint8 temp = 0;
+	uint16 distance = 0;
+	uint8 window1 = WINDOW_CLOSED, window2 = WINDOW_CLOSED;
+	uint8 btn1, btn2, btn3, btn4;
+
+	/* Init Drivers */
+	TWI_init(&TWI_Config);
+	UART_init(&UART_Config);
+	ADC_init(&ADC_Config);
+	Ultrasonic_init();
+	DcMotor_Init();
+
+	/* Buttons setup (PORTC PIN2..PIN5) */
+	for (uint8 i = PIN2_ID; i <= PIN5_ID; i++) {
+		GPIO_setupPinDirection(PORTC_ID, i, pin_input);
+		GPIO_writePin(PORTC_ID, i, HIGH); // enable pull-up
+	}
+
+	SREG |= (1 << 7); // Enable global interrupt
+
+	while (1)
+	{
+		/* Check for new command from HMI */
+		if (BIT_IS_SET(UCSRA, RXC))
+			command = UART_recieveByte();
+
+		/* Read buttons (active low) */
+		btn1 = BIT_IS_CLEAR(PINC, PIN2_ID);
+		btn2 = BIT_IS_CLEAR(PINC, PIN3_ID);
+		btn3 = BIT_IS_CLEAR(PINC, PIN4_ID);
+		btn4 = BIT_IS_CLEAR(PINC, PIN5_ID);
+
+		/* Window control logic */
+		if (btn1) { DcMotor1_Rotate(MOTOR_CW); window1 = WINDOW_OPENED; }
+		else if (btn2) { DcMotor1_Rotate(MOTOR_CCW); window1 = WINDOW_CLOSED; }
+		else DcMotor1_Rotate(MOTOR_STOP);
+
+		if (btn3) { DcMotor2_Rotate(MOTOR_CW); window2 = WINDOW_OPENED; }
+		else if (btn4) { DcMotor2_Rotate(MOTOR_CCW); window2 = WINDOW_CLOSED; }
+		else DcMotor2_Rotate(MOTOR_STOP);
+
+		/* Handle received command */
+		switch (command)
+		{
+		case START_MONITORING:
+			system_active = 1;
+			command = 0;
+			break;
+
+		case SEND_LIVE_SENSOR_VALUES:
+			/* Read temperature */
+			temp = LM35_getTemperature();
+			_delay_ms(5);
+
+			/* If LM35 returns 0 (fault), read raw ADC and calculate manually */
+			if (temp == 0) {
+				uint16 adc_value = ADC_readChannel(1); // LM35 connected to ADC1
+				temp = (uint8)((adc_value * 500UL) / 1023); // 10mV/°C, 5V ref
+			}
+
+			/* Read distance */
+			distance = Ultrasonic_readDistance();
+			if (distance > 255) distance = 255;
+
+			/* Fault logging */
+			if (temp > 90) {
+				EEPROM_writeByte(TEMP_FAULT_ADDR, 'P');
+				EEPROM_writeByte(TEMP_FAULT_ADDR + 1, '0');
+				EEPROM_writeByte(TEMP_FAULT_ADDR + 2, '0');
+				EEPROM_writeByte(TEMP_FAULT_ADDR + 3, '2');
+			}
+			if (distance < 10) {
+				EEPROM_writeByte(DIST_FAULT_ADDR, 'P');
+				EEPROM_writeByte(DIST_FAULT_ADDR + 1, '0');
+				EEPROM_writeByte(DIST_FAULT_ADDR + 2, '0');
+				EEPROM_writeByte(DIST_FAULT_ADDR + 3, '1');
+			}
+
+			/* Send values to HMI */
+			UART_sendByte(I_READY);
+			_delay_ms(2);
+			UART_sendByte(window1);
+			_delay_ms(2);
+			UART_sendByte(window2);
+			_delay_ms(2);
+			UART_sendByte(temp);
+			_delay_ms(2);
+			UART_sendByte((uint8)distance);
+			command = 0;
+			break;
+
+		case SEND_LOGGED_FAULTS:
+			/* Send stored fault codes */
+			for (uint8 i = 0; i < 4; i++) {
+				uint8 val;
+				EEPROM_readByte(TEMP_FAULT_ADDR + i, &val);
+				UART_sendByte(val);
+				_delay_ms(2);
+			}
+			for (uint8 i = 0; i < 4; i++) {
+				uint8 val;
+				EEPROM_readByte(DIST_FAULT_ADDR + i, &val);
+				UART_sendByte(val);
+				_delay_ms(2);
+			}
+			command = 0;
+			break;
+
+		case STOP_MONITORING:
+			command = 0;
+			break;
+		}
+
+		_delay_ms(50);
+	}
+}

@@ -1,0 +1,249 @@
+/*
+ * main.c
+ *
+ *  Created on: Oct 18, 2025
+ *      Author: prof
+ */
+
+#include "uart.h"
+#include <util/delay.h>
+#include "ultrasonic.h"
+#include <avr/io.h>
+#include "lm35_sens.h"
+#include "adc.h"
+#include "dc_ motor.h"
+#include "common_macros.h"
+#include "twi.h"
+#include "external_eeprom.h"
+#include "window.h"
+
+#define  WINDOW_CLOSE            0
+#define  WINDOW_OPEN             1
+
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+
+int main()
+{
+
+	TWI_ConfigType config = {0x02, 400000};
+	TWI_init(&config);
+
+	UART_ConfigType UartConfig = {UART_8_BIT_DATA,UART_PARITY_DISABLED,UART_ONE_STOP_BIT,UART_BAUD_9600};
+	ADC_ConfigType AdcConfig = {AVCC_WITH_EXTERNAL_CAP,F_CPU_128};
+
+	uint8 DataTempEeprom;
+	uint8 DataDistaceEeprom;
+	uint8 command;
+	uint16 AdcValue;
+	uint8 temp;
+	uint8 Distance;
+	WindowState state1;
+	WindowState state2;
+	uint8 system_active = 0;
+	uint8 f_loge_temp = 0;
+	uint8 f_loge_dis = 0;
+
+
+	UART_init(&UartConfig);
+	Window_Init();
+
+	SREG |= (1<<7);
+
+	while(1)
+	{
+		if (BIT_IS_SET(UCSRA, RXC))
+		{
+			command = UART_recieveByte();
+		}
+
+
+
+
+		if(BIT_IS_CLEAR(PINA, PA7))
+		{
+			Window_Open(first_window);
+			state1 = WIN_OPEN;
+		}
+		else if(BIT_IS_CLEAR(PINA, PA6))
+		{
+			Window_Close(first_window);
+			state1 = WIN_CLOSED;
+		}
+		else if(BIT_IS_CLEAR(PINA, PA5))
+		{
+			Window_Open(second_window);
+			state2 = WIN_OPEN;
+		}
+		else if(BIT_IS_CLEAR(PINA, PA4))
+		{
+			Window_Close(second_window);
+			state2 = WIN_CLOSED;
+		}
+		else
+		{
+			Window_Stop(first_window);
+			Window_Stop(second_window);
+		}
+
+		switch (command)
+		{
+		case START_MONITORING :
+			Ultrasonic_init();
+			ADC_init(&AdcConfig);
+			command = 0;
+			system_active = 1;
+			break;
+		case SEND_LIVE_SENSOR_VALUES :
+			if(system_active)
+			{
+				AdcValue = ADC_readChannel(0);
+				temp = temperature(AdcValue);
+
+				_delay_ms(100);
+
+				Distance = Ultrasonic_readDistance();
+				_delay_ms(50);
+
+				if(temp > 90)
+				{
+					EEPROM_writeByte(0x01,'p');
+					_delay_ms(10);
+					EEPROM_writeByte(0x02,'0');
+					_delay_ms(10);
+					EEPROM_writeByte(0x03,'0');
+					_delay_ms(10);
+					EEPROM_writeByte(0x04,'2');
+					_delay_ms(10);
+				}
+
+				if((Distance < 10) && (Distance > 0))
+				{
+					EEPROM_writeByte(0x5,'p');
+					_delay_ms(10);
+					EEPROM_writeByte(0x06,'0');
+					_delay_ms(10);
+					EEPROM_writeByte(0x07,'0');
+					_delay_ms(10);
+					EEPROM_writeByte(0x08,'1');
+					_delay_ms(10);
+				}
+
+				UART_sendByte(I_READY);
+				UART_sendByte((uint8)state1);
+				_delay_ms(5);
+				UART_sendByte((uint8)state2);
+				_delay_ms(5);
+				UART_sendByte(temp);
+				_delay_ms(5);
+				UART_sendByte(Distance);
+			}
+			else
+			{
+				UART_sendByte(0xFF);
+				_delay_ms(5);
+				UART_sendByte(0xFF);
+				_delay_ms(5);
+				UART_sendByte(0);
+				_delay_ms(5);
+				UART_sendByte(0);
+			}
+			command = 0;
+			break;
+		case SEND_LOGGED_FAULTS :
+			for(int i = 1; i < 5; i++)
+			{
+				if(temp < 90)
+				{
+					if(f_loge_temp == 0)
+					{
+						UART_sendByte("e");
+					}
+				}
+				else
+				{
+					f_loge_temp = 1;
+					EEPROM_readByte(i,&DataTempEeprom);
+					UART_sendByte(DataTempEeprom);
+					_delay_ms(10);
+				}
+			}
+			for(int i = 0; i < 4; i++)
+			{
+				if(Distance >= 10)
+				{
+					if(f_loge_dis == 0)
+					{
+						UART_sendByte("e");
+					}
+				}
+				else
+				{
+					f_loge_dis = 1;
+					EEPROM_readByte(i+5,&DataDistaceEeprom);
+					UART_sendByte(DataDistaceEeprom);
+					_delay_ms(10);
+				}
+			}
+
+			command = 0;
+			break;
+		case STOP_MONITORING :
+			system_active = 0;
+			break;
+		}
+
+
+
+
+
+
+
+
+
+
+
+		/*		if( (temp > 90) && (high_temp_flag == 0) )
+			{
+				EEPROM_writeByte(0x01,'p');
+				_delay_ms(10);
+				EEPROM_writeByte(0x02,'0');
+				_delay_ms(10);
+				EEPROM_writeByte(0x03,'0');
+				_delay_ms(10);
+				EEPROM_writeByte(0x04,'1');
+				_delay_ms(10);
+
+				high_temp_flag = 1;
+			}
+			else
+			{
+				high_temp_flag = 0;
+			}
+
+
+			while(UART_recieveByte() != I_READY);
+			for(int i = 1; i < 5; i++)
+			{
+				EEPROM_readByte(i,&data_eeprom);
+				UART_sendByte(data_eeprom);
+
+				_delay_ms(10);
+			}
+
+
+		 */
+
+
+
+
+
+
+	}
+}
+
+

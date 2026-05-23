@@ -1,0 +1,41 @@
+#ifndef DCMOTOR_H_
+#define DCMOTOR_H_
+
+#include "GPIO.h"
+#include "GPIO_Config.h"
+
+/*******************************************************************************
+ *                                Definitions                                  *
+ *******************************************************************************/
+
+/* Motor 1 Pins */
+#define MOTOR_PORT_IN1            MOTOR1_IN1_PORT
+#define MOTOR_PIN_IN1             MOTOR1_IN1_PIN
+#define MOTOR_PORT_IN2            MOTOR1_IN2_PORT
+#define MOTOR_PIN_IN2             MOTOR1_IN2_PIN
+#define MOTOR_PORT_EN1            MOTOR1_ENABLE_PORT
+#define MOTOR_PIN_EN1             MOTOR1_ENABLE_PIN
+
+/* Motor 2 Pins */
+#define MOTOR2_PORT_IN1           MOTOR2_IN1_PORT
+#define MOTOR2_PIN_IN1            MOTOR2_IN1_PIN
+#define MOTOR2_PORT_IN2           MOTOR2_IN2_PORT
+#define MOTOR2_PIN_IN2            MOTOR2_IN2_PIN
+#define MOTOR2_PORT_EN            MOTOR2_ENABLE_PORT
+#define MOTOR2_PIN_EN             MOTOR2_ENABLE_PIN
+
+typedef enum
+{
+    Stop,   /* 0 */
+    CW,     /* 1 - Clockwise */
+    A_CW    /* 2 - Anti-Clockwise */
+} DcMotor_State;
+
+/*******************************************************************************
+ *                      Functions Prototypes                                   *
+ *******************************************************************************/
+void DcMotor_Init(void);
+void DcMotor_Rotate(DcMotor_State state, uint8 speed);
+void DcMotor2_Rotate(DcMotor_State state, uint8 speed);
+
+#endif /* DCMOTOR_H_ */

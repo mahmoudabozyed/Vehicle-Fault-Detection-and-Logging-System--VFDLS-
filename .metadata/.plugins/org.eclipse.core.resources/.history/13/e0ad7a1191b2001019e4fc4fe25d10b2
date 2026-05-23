@@ -1,0 +1,346 @@
+/******************************************************************************
+ *
+ * Module: Control ECU
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ * Description: Control ECU for Vehicle Fault Detection System
+ *
+ *******************************************************************************/
+#include "../MCAL/GPIO/common_macros.h"
+#include "../MCAL/GPIO/std_type.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/ADC/ADC.h"
+#include "../MCAL/TWI/TWI.h"
+#include "../HAL/ULTRASONIC/ULTRASONIC.h"
+#include "../HAL/LM35/LM35.h"
+#include "../HAL/DCMOTOR/DCMOTOR.h"
+#include "../HAL/EXTERNAL_EEPROM/external_eeprom.h"
+#include <avr/io.h>
+#include <util/delay.h>
+
+/* Window state definitions */
+#define WINDOW_CLOSE            0
+#define WINDOW_OPEN             1
+
+/* Communication commands definitions */
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+int main()
+{
+	/* Configuration structures for drivers */
+	TWI_ConfigType twi_config = {0x02, 400000};
+	UART_ConfigType uart_config = {
+			UART_8_BIT_DATA,
+			UART_PARITY_DISABLED,
+			UART_1_STOP_BIT,
+			UART_BAUD_9600
+	};
+	ADC_ConfigType adc_config = {
+			ADC_REF_AVCC,
+			ADC_PRESCALER_128
+	};
+
+	/* Variable declarations */
+	uint8 DataTempEeprom;
+	uint8 DataDistanceEeprom;
+	uint8 command = 0;
+	uint16 AdcValue;
+	uint8 temp;
+	uint16 Distance;  /* Changed to uint16 for ultrasonic */
+	uint8 window1_state = WINDOW_CLOSE;
+	uint8 window2_state = WINDOW_CLOSE;
+	uint8 system_active = 1;  /* Initialize to active to allow immediate readings */
+	
+	/* Button state tracking for edge detection */
+	static uint8 last_button1 = 1;  /* 1 = not pressed, 0 = pressed */
+	static uint8 last_button2 = 1;
+	static uint8 last_button3 = 1;
+	static uint8 last_button4 = 1;
+
+	/* Initialize drivers */
+	TWI_init(&twi_config);
+	UART_init(&uart_config);
+	ADC_init(&adc_config);
+
+	/* Initialize hardware modules */
+	Ultrasonic_init();
+	DcMotor_Init();
+
+	DcMotor1_Rotate(MOTOR_STOP);
+	DcMotor2_Rotate(MOTOR_STOP);
+
+	/* Clear EEPROM fault area to avoid old fault data */
+	EEPROM_writeByte(0x01, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x02, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x03, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x04, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x05, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x06, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x07, 0xFF);
+	_delay_ms(10);
+	EEPROM_writeByte(0x08, 0xFF);
+	_delay_ms(10);
+
+	/* Pre-initialize sensors by reading once to get accurate readings */
+	_delay_ms(100);  /* Allow ADC to settle */
+	AdcValue = ADC_readChannel(0);  /* Dummy read to initialize ADC */
+	_delay_ms(50);
+	AdcValue = ADC_readChannel(0);  /* Second ADC read for stability */
+	_delay_ms(50);
+	
+	/* Pre-trigger ultrasonic sensor multiple times to ensure accurate readings */
+	for(uint8 i = 0; i < 3; i++)
+	{
+		Distance = Ultrasonic_readDistance();  /* First ultrasonic pings */
+		_delay_ms(100);
+	}
+	_delay_ms(200);  /* Give time for all sensors to settle */
+
+	/* Set button pins as inputs with pull-up */
+	GPIO_setupPinDirection(PORTC_ID, PIN2_ID, pin_input);
+	GPIO_setupPinDirection(PORTC_ID, PIN3_ID, pin_input);
+	GPIO_setupPinDirection(PORTC_ID, PIN4_ID, pin_input);
+	GPIO_setupPinDirection(PORTC_ID, PIN5_ID, pin_input);
+
+	/* Enable internal pull-up resistors */
+	GPIO_writePin(PORTC_ID, PIN2_ID, HIGH);
+	GPIO_writePin(PORTC_ID, PIN3_ID, HIGH);
+	GPIO_writePin(PORTC_ID, PIN4_ID, HIGH);
+	GPIO_writePin(PORTC_ID, PIN5_ID, HIGH);
+
+	/* Enable global interrupts */
+	SREG |= (1<<7);
+
+	while(1)
+	{
+		/* Check for incoming command from HMI ECU */
+		if (BIT_IS_SET(UCSRA, RXC))
+		{
+			command = UART_recieveByte();
+		}
+
+		/* Window Control Logic */
+		/* Read current button states */
+		uint8 button1_pressed = BIT_IS_CLEAR(PINC, PIN2_ID);
+		uint8 button2_pressed = BIT_IS_CLEAR(PINC, PIN3_ID);
+		uint8 button3_pressed = BIT_IS_CLEAR(PINC, PIN4_ID);
+		uint8 button4_pressed = BIT_IS_CLEAR(PINC, PIN5_ID);
+
+		/* Window 1 Control - Edge triggered */
+		if(button1_pressed && !last_button1)
+		{
+			/* Button just pressed - Toggle state */
+			if(window1_state == WINDOW_CLOSE)
+			{
+				window1_state = WINDOW_OPEN;
+			}
+			else
+			{
+				window1_state = WINDOW_CLOSE;
+			}
+		}
+		else if(button2_pressed && !last_button2)
+		{
+			/* Button just pressed - Toggle state */
+			if(window1_state == WINDOW_OPEN)
+			{
+				window1_state = WINDOW_CLOSE;
+			}
+			else
+			{
+				window1_state = WINDOW_OPEN;
+			}
+		}
+		
+		/* Control motor based on state */
+		if(window1_state == WINDOW_OPEN && button1_pressed)
+		{
+			DcMotor1_Rotate(MOTOR_CW);
+		}
+		else if(window1_state == WINDOW_CLOSE && button2_pressed)
+		{
+			DcMotor1_Rotate(MOTOR_CCW);
+		}
+		else
+		{
+			DcMotor1_Rotate(MOTOR_STOP);
+		}
+
+		/* Window 2 Control - Edge triggered */
+		if(button3_pressed && !last_button3)
+		{
+			/* Button just pressed - Toggle state */
+			if(window2_state == WINDOW_CLOSE)
+			{
+				window2_state = WINDOW_OPEN;
+			}
+			else
+			{
+				window2_state = WINDOW_CLOSE;
+			}
+		}
+		else if(button4_pressed && !last_button4)
+		{
+			/* Button just pressed - Toggle state */
+			if(window2_state == WINDOW_OPEN)
+			{
+				window2_state = WINDOW_CLOSE;
+			}
+			else
+			{
+				window2_state = WINDOW_OPEN;
+			}
+		}
+		
+		/* Control motor based on state */
+		if(window2_state == WINDOW_OPEN && button3_pressed)
+		{
+			DcMotor2_Rotate(MOTOR_CW);
+		}
+		else if(window2_state == WINDOW_CLOSE && button4_pressed)
+		{
+			DcMotor2_Rotate(MOTOR_CCW);
+		}
+		else
+		{
+			DcMotor2_Rotate(MOTOR_STOP);
+		}
+		
+		/* Update last button states */
+		last_button1 = button1_pressed;
+		last_button2 = button2_pressed;
+		last_button3 = button3_pressed;
+		last_button4 = button4_pressed;
+
+		/* Process commands from HMI ECU (only if command received) */
+		if(command != 0)
+		{
+			switch (command)
+			{
+			case START_MONITORING:
+				Ultrasonic_init();
+				ADC_init(&adc_config);
+				command = 0;
+				system_active = 1;
+				break;
+
+			case SEND_LIVE_SENSOR_VALUES:
+				if(system_active)
+				{
+					/* Allow ADC to settle before reading */
+					_delay_ms(10);
+					
+					/* Read temperature from LM35 sensor */
+					AdcValue = ADC_readChannel(0);
+					temp = LM35_getTemperature();
+					_delay_ms(50);
+
+					/* Read distance from ultrasonic sensor with error handling */
+					Distance = Ultrasonic_readDistance();
+
+					/* Validate ultrasonic reading */
+					if(Distance > 400)  /* If reading is unrealistic */
+					{
+						Distance = 0;  /* Set to 0 to indicate error */
+					}
+					else if(Distance > 255)
+					{
+						Distance = 255;  /* Cap at 255 for uint8 transmission */
+					}
+
+					_delay_ms(50);
+
+					/* Log faults to EEPROM only when they occur */
+					/* Only log if temperature is realistically high (>90°C) */
+					if(temp > 90)
+					{
+						EEPROM_writeByte(0x01, 'p');
+						_delay_ms(10);
+						EEPROM_writeByte(0x02, '0');
+						_delay_ms(10);
+						EEPROM_writeByte(0x03, '0');
+						_delay_ms(10);
+						EEPROM_writeByte(0x04, '2');
+						_delay_ms(10);
+					}
+
+					/* Only log distance fault if distance is between 1-9cm (realistic close range) */
+					/* Ignore 0 readings as they are errors */
+					if(Distance >= 1 && Distance <= 9)
+					{
+						EEPROM_writeByte(0x05, 'p');
+						_delay_ms(10);
+						EEPROM_writeByte(0x06, '0');
+						_delay_ms(10);
+						EEPROM_writeByte(0x07, '0');
+						_delay_ms(10);
+						EEPROM_writeByte(0x08, '1');
+						_delay_ms(10);
+					}
+
+					/* Send live sensor data to HMI ECU */
+					UART_sendByte(I_READY);           /* Ready signal */
+					UART_sendByte(window1_state);     /* Window 1 state */
+					_delay_ms(5);
+					UART_sendByte(window2_state);     /* Window 2 state */
+					_delay_ms(5);
+					UART_sendByte(temp);              /* Temperature value */
+					_delay_ms(5);
+					UART_sendByte((uint8)Distance);   /* Distance value (cast to uint8) */
+				}
+				else
+				{
+					/* Send default values if system is not active */
+					UART_sendByte(0xFF);
+					_delay_ms(5);
+					UART_sendByte(WINDOW_CLOSE);      /* Default window states */
+					_delay_ms(5);
+					UART_sendByte(WINDOW_CLOSE);
+					_delay_ms(5);
+					UART_sendByte(0);
+					_delay_ms(5);
+					UART_sendByte(0);
+				}
+				command = 0;
+				break;
+
+			case SEND_LOGGED_FAULTS:
+				/* Send fault codes from EEPROM */
+				/* Read temperature fault from addresses 0x01-0x04 */
+				for(int i = 1; i <= 4; i++)
+				{
+					EEPROM_readByte(i, &DataTempEeprom);
+					UART_sendByte(DataTempEeprom);
+					_delay_ms(10);
+				}
+				/* Read distance fault from addresses 0x05-0x08 */
+				for(int i = 5; i <= 8; i++)
+				{
+					EEPROM_readByte(i, &DataDistanceEeprom);
+					UART_sendByte(DataDistanceEeprom);
+					_delay_ms(10);
+				}
+				command = 0;
+				break;
+
+			case STOP_MONITORING:
+				system_active = 0;
+				command = 0;
+				break;
+			}
+		}
+
+		_delay_ms(100);  /* Small delay to prevent busy waiting */
+	}
+}

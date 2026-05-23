@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<session version="1.0">&#x0A;<refactoring comment="Delete resource &apos;Control/HAL/BUTTON&apos;" deleteContents="false" description="Delete resource &apos;Control/HAL/BUTTON&apos;" element1="/Control/HAL/BUTTON" flags="7" id="org.eclipse.ltk.core.refactoring.delete.resources" resources="1" stamp="1761574352258"/>&#x0A;<refactoring comment="Delete 2 resources" deleteContents="false" description="Delete 2 resources" element1="/Control/MCAL/UART/UART (2).c" element2="/Control/MCAL/UART/UART (2).h" flags="7" id="org.eclipse.ltk.core.refactoring.delete.resources" resources="2" stamp="1761667972277"/>
+</session>

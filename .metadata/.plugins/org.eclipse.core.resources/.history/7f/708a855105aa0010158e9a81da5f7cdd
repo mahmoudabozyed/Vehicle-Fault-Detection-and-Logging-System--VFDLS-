@@ -1,0 +1,203 @@
+/******************************************************************************
+ *
+ * Module: Control ECU Main (Simplified - Two Motors)
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ * Description:
+ * This program runs on the Control ECU of the Vehicle Fault Detection System.
+ * It monitors temperature (LM35) and distance (Ultrasonic) sensors, controls
+ * two DC motors, logs detected faults into the external EEPROM, and communicates
+ * with the HMI ECU via UART.
+ *
+ *******************************************************************************/
+
+#include "../MCAL/GPIO/std_type.h"
+#include "../MCAL/GPIO/common_macros.h"
+#include "../MCAL/GPIO/GPIO.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/ADC/ADC.h"
+#include "../MCAL/PWM/PWM.h"
+#include "../MCAL/TWI/TWI.h"
+#include "../HAL/DCMotor/DCMotor.h"
+#include "../HAL/LM35/LM35.h"
+#include "../HAL/Ultrasonic/Ultrasonic.h"
+#include "../HAL/external_eeprom/external_eeprom.h"
+#include <util/delay.h>
+
+/*******************************************************************************
+ *                                Definitions                                  *
+ *******************************************************************************/
+#define TEMP_THRESHOLD       90   /* Temperature fault threshold in °C */
+#define DIST_THRESHOLD       10   /* Distance fault threshold in cm */
+
+#define DTC_P001   0x01   /* Distance < 10 cm fault code */
+#define DTC_P002   0x02   /* Temperature > 90°C fault code */
+
+/* UART commands received from the HMI ECU */
+#define START_MONITOR_CMD    '1'
+#define DISPLAY_VALUES_CMD   '2'
+#define RETRIEVE_FAULTS_CMD  '3'
+#define STOP_MONITOR_CMD     '4'
+
+/*******************************************************************************
+ *                                Global Variables                             *
+ *******************************************************************************/
+uint8 g_temp = 0;      /* Current temperature value */
+uint16 g_dist = 0;     /* Current distance value */
+uint8 system_active = 0; /* System state flag */
+
+/*******************************************************************************
+ *                              Helper Functions                               *
+ *******************************************************************************/
+
+/*
+ * Description:
+ * Initializes all system peripherals (UART, ADC, TWI, Ultrasonic, DC Motors).
+ * Sends a ready signal to the HMI ECU to indicate system startup.
+ */
+void System_Init(void)
+{
+    UART_ConfigType uart_cfg = { UART_8_BIT_DATA, UART_PARITY_DISABLED, UART_1_STOP_BIT, UART_BAUD_9600 };
+    UART_init(&uart_cfg);
+
+    ADC_ConfigType adc_cfg = { ADC_REF_AVCC, ADC_PRESCALER_8 };
+    ADC_init(&adc_cfg);
+
+    TWI_ConfigType twi_cfg = { 0x02, TWI_BIT_RATE_100K };
+    TWI_init(&twi_cfg);
+
+    Ultrasonic_init();
+    DcMotor_Init();
+
+    UART_sendByte('R'); /* Send ready signal to HMI ECU */
+}
+
+/*
+ * Description:
+ * Sends the current temperature and distance readings to the HMI ECU.
+ */
+void Send_LiveData(void)
+{
+    UART_sendByte('D');            /* Start of data frame */
+    UART_sendByte(g_temp);         /* Send temperature value */
+    UART_sendByte((uint8)g_dist);  /* Send distance value (1 byte is enough for <255cm) */
+}
+
+/*
+ * Description:
+ * Logs a detected fault code (DTC) into the external EEPROM.
+ * Each fault is stored sequentially at a new address.
+ */
+void Log_Fault(uint8 code)
+{
+    static uint16 address = 0;
+    if (address < 100)
+    {
+        EEPROM_writeByte(address, code);
+        address++;
+    }
+}
+
+/*
+ * Description:
+ * Reads all stored fault codes from EEPROM and sends them to the HMI ECU.
+ */
+void Send_StoredFaults(void)
+{
+    uint8 code;
+    UART_sendByte('F'); /* Start marker for faults frame */
+    for (uint16 i = 0; i < 100; i++)
+    {
+        EEPROM_readByte(i, &code);
+        if (code != 0xFF)
+            UART_sendByte(code); /* Send stored DTC */
+        else
+            break; /* Stop when reaching an empty address */
+    }
+    UART_sendByte('X'); /* End marker */
+}
+
+/*******************************************************************************
+ *                                 Main Function                               *
+ *******************************************************************************/
+
+int main(void)
+{
+    uint8 command;
+
+    /* Initialize all modules */
+    System_Init();
+
+    while (1)
+    {
+        /* Wait for command from HMI ECU */
+        command = UART_recieveByte();
+
+        switch (command)
+        {
+        case START_MONITOR_CMD:
+            system_active = 1;
+            UART_sendByte('A'); /* Acknowledge command */
+            break;
+
+        case STOP_MONITOR_CMD:
+            system_active = 0;
+            DcMotor1_Rotate(Stop, 0);
+            DcMotor2_Rotate(Stop, 0);
+            UART_sendByte('S'); /* Send stop confirmation */
+            break;
+
+        case DISPLAY_VALUES_CMD:
+            Send_LiveData();
+            break;
+
+        case RETRIEVE_FAULTS_CMD:
+            Send_StoredFaults();
+            break;
+
+        default:
+            /* Ignore unknown commands */
+            break;
+        }
+
+        /* Start monitoring loop when system is active */
+        while (system_active)
+        {
+            /* Read sensors */
+            g_temp = LM35_getTemperature();
+            g_dist = Ultrasonic_readDistance();
+
+            /* Check for fault conditions */
+            if (g_dist < DIST_THRESHOLD)
+                Log_Fault(DTC_P001);
+
+            if (g_temp > TEMP_THRESHOLD)
+                Log_Fault(DTC_P002);
+
+            /* Send live data every 1 second */
+            Send_LiveData();
+
+            /* Simple motor control example:
+             * - Motor1 runs if temperature is high.
+             * - Motor2 runs if an obstacle is detected.
+             * - Otherwise, both motors stop.
+             */
+            if (g_temp > TEMP_THRESHOLD)
+            {
+                DcMotor1_Rotate(CW, 80);
+            }
+            else if (g_dist < DIST_THRESHOLD)
+            {
+                DcMotor2_Rotate(CW, 80);
+            }
+            else
+            {
+                DcMotor1_Rotate(Stop, 0);
+                DcMotor2_Rotate(Stop, 0);
+            }
+
+            _delay_ms(1000);
+        }
+    }
+}

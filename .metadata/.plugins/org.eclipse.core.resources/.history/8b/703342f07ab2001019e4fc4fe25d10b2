@@ -1,0 +1,236 @@
+/******************************************************************************
+ *
+ * Module: Control ECU Main (All in main)
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ * Description:
+ * This program runs on the Control ECU of the Vehicle Fault Detection System.
+ * All functionality is implemented directly in the main function.
+ *
+ *******************************************************************************/
+#include "../MCAL/GPIO/common_macros.h"
+#include "../MCAL/GPIO/std_type.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/ADC/ADC.h"
+#include "../MCAL/TWI/TWI.h"
+#include "../HAL/ULTRASONIC/ULTRASONIC.h"
+#include "../HAL/LM35/LM35.h"
+#include "../HAL/DCMOTOR/DCMOTOR.h"
+#include "../HAL/EXTERNAL_EEPROM/external_eeprom.h"
+#include <avr/io.h>
+#include <util/delay.h>
+
+/* Window state definitions */
+#define WINDOW_CLOSE            0
+#define WINDOW_OPEN             1
+
+/* Communication commands definitions */
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+int main()
+{
+    /* Configuration structures for drivers */
+    TWI_ConfigType twi_config = {0x02, 400000};  /* TWI address and bit rate */
+    UART_ConfigType uart_config = {
+        UART_8_BIT_DATA,
+        UART_PARITY_DISABLED,
+        UART_1_STOP_BIT,
+        UART_BAUD_9600
+    };
+    ADC_ConfigType adc_config = {
+        ADC_REF_AVCC,  /* Reference voltage */
+        ADC_PRESCALER_128                /* ADC prescaler */
+    };
+
+    /* Variable declarations */
+    uint8 DataTempEeprom;        /* Temporary storage for EEPROM temperature data */
+    uint8 DataDistanceEeprom;    /* Temporary storage for EEPROM distance data */
+    uint8 command = 0;           /* Received command from HMI ECU */
+    uint16 AdcValue;             /* Raw ADC value from LM35 */
+    uint8 temp;                  /* Calculated temperature */
+    uint8 Distance;              /* Measured distance from ultrasonic */
+    uint8 window1_state;         /* State of window 1 (OPEN/CLOSE) */
+    uint8 window2_state;         /* State of window 2 (OPEN/CLOSE) */
+    uint8 system_active = 0;     /* System monitoring status flag */
+    uint8 temp_fault_logged = 0; /* Temperature fault logging flag */
+    uint8 dist_fault_logged = 0; /* Distance fault logging flag */
+
+    /* Initialize drivers with configuration structures */
+    TWI_init(&twi_config);       /* Initialize TWI for EEPROM communication */
+    UART_init(&uart_config);     /* Initialize UART for HMI communication */
+    ADC_init(&adc_config);       /* Initialize ADC for temperature sensor */
+
+    /* Initialize hardware modules */
+    Ultrasonic_init();           /* Initialize ultrasonic sensor */
+    DcMotor_Init();             /* Initialize DC motors for windows */
+
+    /* Enable global interrupts */
+    SREG |= (1<<7);
+
+    while(1)
+    {
+        /* Check for incoming command from HMI ECU */
+        if (BIT_IS_SET(UCSRA, RXC))
+        {
+            command = UART_recieveByte();
+        }
+
+        /* Window control logic - Read push buttons and control windows */
+        if(BIT_IS_CLEAR(PORTC, PC2))
+        {
+            /* Open window 1 when PC2 button is pressed */
+            DcMotor_Rotate(CW, 100);
+            window1_state = WINDOW_OPEN;
+        }
+        else if(BIT_IS_CLEAR(PORTC, PC3))
+        {
+            /* Close window 1 when PC3 button is pressed */
+            DcMotor_Rotate(A_CW, 100);
+            window1_state = WINDOW_CLOSE;
+        }
+        else if(BIT_IS_CLEAR(PORTC, PC4))
+        {
+            /* Open window 2 when PC4 button is pressed */
+            /* إذا كان لديك محرك ثانٍ، استخدم DcMotor_Rotate2 أو محرك مختلف */
+            DcMotor_Rotate(CW, 100);  /* استخدم نفس المحرك مؤقتاً */
+            window2_state = WINDOW_OPEN;
+        }
+        else if(BIT_IS_CLEAR(PORTC, PC5))
+        {
+            /* Close window 2 when PC5 button is pressed */
+            DcMotor_Rotate(A_CW, 100);  /* استخدم نفس المحرك مؤقتاً */
+            window2_state = WINDOW_CLOSE;
+        }
+        else
+        {
+            /* Stop motor when no buttons are pressed */
+            DcMotor_Rotate(STOP, 0);
+        }
+
+        /* Process commands from HMI ECU */
+        switch (command)
+        {
+        case START_MONITORING:
+            /* Start system monitoring - initialize sensors */
+            Ultrasonic_init();
+            ADC_init(&adc_config);
+            command = 0;
+            system_active = 1;
+            break;
+
+        case SEND_LIVE_SENSOR_VALUES:
+            if(system_active)
+            {
+                /* Read temperature from LM35 sensor */
+                AdcValue = ADC_readChannel(0);
+                temp = LM35_getTemperature();
+                _delay_ms(100);
+
+                /* Read distance from ultrasonic sensor */
+                Distance = Ultrasonic_readDistance();
+                _delay_ms(50);
+
+                /* Check for temperature fault and log to EEPROM */
+                if(temp > 90)
+                {
+                    EEPROM_writeByte(0x01, 'p');
+                    _delay_ms(10);
+                    EEPROM_writeByte(0x02, '0');
+                    _delay_ms(10);
+                    EEPROM_writeByte(0x03, '0');
+                    _delay_ms(10);
+                    EEPROM_writeByte(0x04, '2');
+                    _delay_ms(10);
+                }
+
+                /* Check for distance fault and log to EEPROM */
+                if((Distance < 10) && (Distance > 0))
+                {
+                    EEPROM_writeByte(0x05, 'p');
+                    _delay_ms(10);
+                    EEPROM_writeByte(0x06, '0');
+                    _delay_ms(10);
+                    EEPROM_writeByte(0x07, '0');
+                    _delay_ms(10);
+                    EEPROM_writeByte(0x08, '1');
+                    _delay_ms(10);
+                }
+
+                /* Send live sensor data to HMI ECU */
+                UART_sendByte(I_READY);           /* Ready signal */
+                UART_sendByte(window1_state);     /* Window 1 state */
+                _delay_ms(5);
+                UART_sendByte(window2_state);     /* Window 2 state */
+                _delay_ms(5);
+                UART_sendByte(temp);              /* Temperature value */
+                _delay_ms(5);
+                UART_sendByte(Distance);          /* Distance value */
+            }
+            else
+            {
+                /* Send default values if system is not active */
+                UART_sendByte(0xFF);
+                _delay_ms(5);
+                UART_sendByte(0xFF);
+                _delay_ms(5);
+                UART_sendByte(0);
+                _delay_ms(5);
+                UART_sendByte(0);
+            }
+            command = 0;
+            break;
+
+        case SEND_LOGGED_FAULTS:
+            /* Send temperature fault codes from EEPROM */
+            for(int i = 1; i < 5; i++)
+            {
+                if(temp < 90)  /* If current temp is normal */
+                {
+                    if(temp_fault_logged == 0)
+                    {
+                        UART_sendByte('e');  /* Send error indicator */
+                    }
+                }
+                else  /* If temperature fault exists */
+                {
+                    temp_fault_logged = 1;
+                    EEPROM_readByte(i, &DataTempEeprom);
+                    UART_sendByte(DataTempEeprom);
+                    _delay_ms(10);
+                }
+            }
+
+            /* Send distance fault codes from EEPROM */
+            for(int i = 0; i < 4; i++)
+            {
+                if(Distance >= 10)  /* If current distance is safe */
+                {
+                    if(dist_fault_logged == 0)
+                    {
+                        UART_sendByte('e');  /* Send error indicator */
+                    }
+                }
+                else  /* If distance fault exists */
+                {
+                    dist_fault_logged = 1;
+                    EEPROM_readByte(i+5, &DataDistanceEeprom);
+                    UART_sendByte(DataDistanceEeprom);
+                    _delay_ms(10);
+                }
+            }
+            command = 0;
+            break;
+
+        case STOP_MONITORING:
+            /* Stop system monitoring */
+            system_active = 0;
+            command = 0;
+            break;
+        }
+    }
+}

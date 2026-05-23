@@ -1,0 +1,48 @@
+/******************************************************************************
+ *
+ * Module: LM35
+ *
+ * File Name: LM35.h
+ *
+ * Description: Source file for the LM35 driver
+ *
+ * Author: Mahmoud Abouzied
+ *
+ *******************************************************************************/
+
+/******************************************************************************
+ *
+ * Module: LM35
+ *
+ * File Name: LM35.c
+ *
+ * Description: Source file for the LM35 Temperature Sensor driver
+ *
+ * Author: Mahmoud Abouzied
+ *
+ *******************************************************************************/
+
+#include "LM35.h"
+#include "../../MCAL/ADC/ADC.h"
+
+/*******************************************************************************
+ *                      Functions Definitions                                  *
+ *******************************************************************************/
+
+/*
+ * Description :
+ * Function to measure temperature from LM35 sensor using ADC channel
+ * Returns: Temperature value in Celsius (0 to 150°C)
+ */
+uint8 LM35_getTemperature(void)
+{
+    uint16 adc_value = ADC_readChannel(0);
+
+    /* Simple calculation for testing */
+    uint8 temp = adc_value / 2;
+
+    /* Limit to realistic temperature range */
+    if(temp > 150) temp = 0;
+
+    return temp;
+}

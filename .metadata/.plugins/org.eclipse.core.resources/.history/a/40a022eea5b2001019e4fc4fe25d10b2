@@ -1,0 +1,240 @@
+#include "../HAL/KEYPAD/KEYPAD.h"
+#include "../HAL/LCD/LCD.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/TIMER/TIMER.h"
+#include "../MCAL/GPIO/common_macros.h"
+#include <util/delay.h>
+#include <avr/io.h>
+
+#define  WINDOW_CLOSE            0
+#define  WINDOW_OPEN             1
+
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+uint8 flag_10s = 0;
+
+void Show_MainMenu(void) {
+	LCD_clearScreen();
+	LCD_displayString("1.Start Operation ");
+	LCD_moveCursor(1, 0);
+	LCD_displayString("2.Display Values  ");
+	LCD_moveCursor(2, 0);
+	LCD_displayString("3.Retrieve Faults ");
+	LCD_moveCursor(3, 0);
+	LCD_displayString("4.Stop Monitoring ");
+}
+void Timer_Tick(void) {
+	static uint8 seconds = 0;
+	seconds++;
+	if (seconds == 10)   // 20 × 0.5s = 10s
+	{
+		flag_10s = 1;
+		seconds = 0;
+		Timer_deInit(TIMER1);
+	}
+}
+
+int main(void) {
+
+	uint8 Choise;
+	uint8 temp;
+	uint8 Distance;
+	uint8 window1;
+	uint8 window2;
+	uint8 distancefault1[5] = { "p001" };
+	uint8 tempfault2[5] = { "p002" };
+	uint8 f_temp = 0;
+	uint8 f_dis = 0;
+
+	UART_ConfigType UartConfig = { UART_8_BIT_DATA, UART_PARITY_DISABLED,
+			UART_1_STOP_BIT, UART_BAUD_9600 };
+	Timer_ConfigType TimerConfig = { 0, 62499, TIMER1, F_CPU_64, CTC_mode };
+
+	SREG |= (1 << 7);  // enable global interrupts
+	UART_init(&UartConfig);
+	LCD_init();
+	Timer_setCallBack(Timer_Tick, TIMER1);
+
+	Show_MainMenu();
+
+	while (1) {
+		Choise = KEYPAD_getPressedKey();
+		_delay_ms(300);
+
+		switch (Choise) {
+		case 1:
+			UART_sendByte(START_MONITORING);
+			LCD_clearScreen();
+			LCD_displayString("MonitoringActive");
+			Timer_init(&TimerConfig);
+			while (!flag_10s)
+				;
+			flag_10s = 0;
+			Show_MainMenu();
+			break;
+
+		case 2:
+
+			while (1) {
+				_delay_ms(100);
+				UART_sendByte(SEND_LIVE_SENSOR_VALUES);
+
+				/* Wait for the "I_READY" signal from Control ECU */
+				uint8 ready_byte = 0;
+				uint16 timeout = 0;
+				while (ready_byte != I_READY && timeout < 1000)
+				{
+					if (BIT_IS_SET(UCSRA, RXC))
+					{
+						ready_byte = UART_recieveByte();
+					}
+					timeout++;
+					_delay_ms(1);
+				}
+				
+				if (ready_byte != I_READY)
+				{
+					/* Timeout - default values */
+					window1 = WINDOW_CLOSE;
+					window2 = WINDOW_CLOSE;
+					temp = 0;
+					Distance = 0;
+				}
+				else
+				{
+					/* Receive data in the exact same order as it was sent */
+					window1 = UART_recieveByte();
+					_delay_ms(5);
+					window2 = UART_recieveByte();
+					_delay_ms(5);
+					temp = UART_recieveByte();
+					_delay_ms(5);
+					Distance = UART_recieveByte();
+					_delay_ms(5);
+				}
+
+				/* Display the received values */
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Temp: ");
+				LCD_intToString(temp);
+				LCD_displayString(" C");
+				LCD_displayStringRowColumn(1,0,"Dist: ");
+				LCD_intToString(Distance);
+				LCD_displayString(" cm");
+				LCD_displayStringRowColumn(2, 0, "Win1: ");
+
+				if (window1 == WINDOW_CLOSED)
+					LCD_displayString("Closed");
+				else if (window1 == WINDOW_OPENED)
+					LCD_displayString("Open");
+				else
+					LCD_displayString("no detect");
+
+				LCD_displayStringRowColumn(3, 0, "Win2: ");
+				if (window2 == WINDOW_CLOSED)
+					LCD_displayString("Closed");
+				else if (window2 == WINDOW_OPENED)
+					LCD_displayString("Open");
+				else
+					LCD_displayString("no detect");
+
+				Timer_init(&TimerConfig);
+				while (!flag_10s)
+					;
+				flag_10s = 0;
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0, 0, "Display again?");
+				LCD_displayStringRowColumn(1, 0, "Press 2 = YES");
+				LCD_displayStringRowColumn(2, 0, "Other key=MENU");
+				if (KEYPAD_getPressedKey() == 2) {
+
+				} else {
+					break;
+				}
+			}
+			Show_MainMenu();
+			break;
+		case 3:
+			while (1) {
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0, 0, "Logged Faults: ");
+				f_dis = 0;
+				f_temp = 0;
+				UART_sendByte(SEND_LOGGED_FAULTS);
+				for (int i = 0; i < 4; i++) {
+					if (UART_recieveByte() == tempfault2[i]) {
+					} else {
+						f_temp = 1;
+					}
+
+				}
+
+				for (int i = 0; i < 4; i++) {
+					if (UART_recieveByte() == distancefault1[i]) {
+					} else {
+						f_dis = 1;
+					}
+
+				}
+
+				if (f_dis == 0) {
+					LCD_displayStringRowColumn(1, 0, "p001: ");
+					LCD_displayString("TooClose");
+					LCD_intToString(f_dis);
+					_delay_ms(500);
+
+				} else {
+					LCD_displayStringRowColumn(1, 0, "no faults");
+					f_dis = 1;
+				}
+
+				if (f_temp == 0) {
+					LCD_displayStringRowColumn(2, 0, "p002: ");
+					LCD_displayString("OverHeat");
+
+				} else {
+					LCD_displayStringRowColumn(2, 0, "no faults");
+					f_temp = 1;
+				}
+				LCD_displayStringRowColumn(3, 0, "End of List");
+
+				Timer_init(&TimerConfig);
+				while (!flag_10s)
+					;
+				flag_10s = 0;
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0, 0, "Display again?");
+				LCD_displayStringRowColumn(1, 0, "Press 3 = YES");
+				LCD_displayStringRowColumn(2, 0, "Other key=MENU");
+				if (KEYPAD_getPressedKey() == 3) {
+
+				} else {
+					break;
+				}
+			}
+			Show_MainMenu();
+			break;
+		case 4:
+			UART_sendByte(STOP_MONITORING);
+			LCD_clearScreen();
+			LCD_displayStringRowColumn(0, 0, "SystemMonitoring");
+			LCD_displayStringRowColumn(1, 0, "Stopped!");
+			LCD_displayStringRowColumn(2, 0, "ReturningtoMenu");
+
+			Timer_init(&TimerConfig);
+			while (!flag_10s)
+				;
+			flag_10s = 0;
+
+			Show_MainMenu();
+			break;
+		}
+	}
+
+}

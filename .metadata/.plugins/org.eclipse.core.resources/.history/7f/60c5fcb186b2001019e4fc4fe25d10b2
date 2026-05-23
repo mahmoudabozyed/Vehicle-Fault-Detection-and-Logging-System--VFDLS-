@@ -1,0 +1,56 @@
+/******************************************************************************
+ *
+ * Module: ADC
+ *
+ * File Name: ADC.c
+ *
+ * Description: source file for the ATmega16 ADC driver
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ *******************************************************************************/
+
+#include "../../MCAL/GPIO/GPIO.h"
+#include "../../MCAL/GPIO/common_macros.h"
+#include "avr/io.h"
+#include "ADC.h"
+
+/*******************************************************************************
+ *                      Functions Definitions                                  *
+ *******************************************************************************/
+
+/*
+ * Description :
+ * Function responsible for initialize the ADC driver.
+ */
+void ADC_init(const ADC_ConfigType *Config_Ptr)
+{
+    /* Configure reference voltage */
+    ADMUX = (ADMUX & 0x3F) | ((Config_Ptr->ref_volt) << 6);
+    
+    /* Enable ADC */
+    SET_BIT(ADCSRA, ADEN);
+    
+    /* Configure prescaler */
+    ADCSRA = (ADCSRA & 0xF8) | (Config_Ptr->prescaler);
+}
+
+/*
+ * Description :
+ * Function responsible for read analog data from a certain ADC channel
+ * and convert it to digital using the ADC driver.
+ */
+uint16 ADC_readChannel(uint8 channel_num)
+{
+    /* Clear the channel selection bits and set the new channel */
+    ADMUX = (ADMUX & 0xE0) | (channel_num & 0x07);
+    
+    /* Start conversion */
+    SET_BIT(ADCSRA, ADSC);
+    
+    /* Wait for conversion to complete */
+    while(BIT_IS_CLEAR(ADCSRA, ADSC));
+    
+    /* Return the digital value */
+    return ADC;
+}

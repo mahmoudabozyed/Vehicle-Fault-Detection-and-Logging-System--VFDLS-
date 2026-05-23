@@ -1,0 +1,48 @@
+/******************************************************************************
+ *
+ * Module: PWM
+ *
+ * File Name: pwm.c
+ *
+ * Description: Source file for the PWM driver
+ *
+ * Author: Mahmoud Abouzied
+ *
+ *******************************************************************************/
+
+#include "PWM.h"
+#include "avr/io.h"
+#include "GPIO.h"
+
+/*
+ * Description:
+ * Function to initialize Timer0 in PWM mode and sets the required duty cycle
+ * Prescaler: F_CPU/64
+ * Non-inverting mode
+ * Configures OC0 as output pin
+ * Parameters: duty_cycle - Percentage (0 to 100%) representing PWM duty cycle
+ */
+void PWM_Timer0_Start(uint8 duty_cycle)
+{
+    /* Configure OC0 (PD0) as output pin */
+    GPIO_setupPinDirection(PORTD_ID, PIN0_ID, pin_output);
+
+    /* Set Timer0 initial value to 0 */
+    TCNT0 = 0;
+
+    /* Calculate compare value based on duty cycle percentage */
+    /* Convert percentage (0-100) to 8-bit value (0-255) */
+    OCR0 = (uint8)(((uint16)duty_cycle * 255) / 100);
+
+    /* Configure Timer0 in Fast PWM mode with non-inverting output */
+    /*
+     * TCCR0 Register:
+     * Bit7 - FOC0: 0 (No Force Output Compare)
+     * Bit6:3 - WGM00:1, WGM01:1 → Fast PWM Mode (0b11)
+     * Bit5:4 - COM01:1, COM00:0 → Non-inverting Mode
+     * Bit2:0 - CS02:0, CS01:1, CS00:1 → Prescaler = 64
+     */
+    TCCR0 = (1 << WGM00) | (1 << WGM01) |  /* Fast PWM Mode */
+            (1 << COM01) |                  /* Non-inverting mode (OC0 clear on compare match, set at bottom) */
+            (1 << CS01) | (1 << CS00);      /* Prescaler = F_CPU/64 */
+}

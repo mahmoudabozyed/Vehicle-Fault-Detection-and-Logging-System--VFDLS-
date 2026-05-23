@@ -1,0 +1,257 @@
+/******************************************************************************
+ *
+ * Module: HMI ECU
+ *
+ * File Name: HMI.c
+ *
+ * Description: Source file for the Human Machine Interface ECU in Vehicle Fault Detection System
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ *******************************************************************************/
+
+#include "../HAL/KEYPAD/KEYPAD.h"
+#include "../HAL/LCD/LCD.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/TIMER/TIMER.h"
+#include "../MCAL/GPIO/common_macros.h"
+#include <avr/io.h>
+#include <util/delay.h>
+#include <string.h>
+
+/* -------------------- Definitions -------------------- */
+
+#define WINDOW_CLOSED              0
+#define WINDOW_OPENED              1
+
+/* UART Communication Commands */
+#define I_READY                    0x01
+#define START_MONITORING           0x10
+#define SEND_LIVE_SENSOR_VALUES    0x20
+#define SEND_LOGGED_FAULTS         0x30
+#define STOP_MONITORING            0x40
+
+#define TEN_SECONDS                10
+
+/* -------------------- Global Variables -------------------- */
+
+volatile uint8 g_flag_10s = 0;
+
+/* -------------------- Timer Callback -------------------- */
+
+void Timer_Tick(void)
+{
+	static uint8 seconds = 0;
+	seconds++;
+
+	if (seconds >= TEN_SECONDS)
+	{
+		g_flag_10s = 1;
+		seconds = 0;
+		Timer_deInit(TIMER1);
+	}
+}
+
+/* -------------------- LCD Menus -------------------- */
+
+void HMI_displayMainMenu(void)
+{
+	LCD_clearScreen();
+	LCD_displayStringRowColumn(0, 0, "1.Start Operation");
+	LCD_displayStringRowColumn(1, 0, "2.Display Values");
+	LCD_displayStringRowColumn(2, 0, "3.Retrieve Faults");
+	LCD_displayStringRowColumn(3, 0, "4.Stop Monitoring");
+}
+
+/* -------------------- Display Live Sensor Data -------------------- */
+
+void HMI_displayLiveData(void)
+{
+	uint8 window1, window2, temp, distance;
+	Timer_ConfigType TimerConfig = {0, 62499, TIMER1, F_CPU_64, CTC_mode};
+
+	while (1)
+	{
+		UART_sendByte(SEND_LIVE_SENSOR_VALUES);
+
+		/* Wait until Control ECU is ready */
+		while (UART_recieveByte() != I_READY);
+
+		window1 = UART_recieveByte();
+		_delay_ms(2);
+		window2 = UART_recieveByte();
+		_delay_ms(2);
+		temp = UART_recieveByte();
+		_delay_ms(2);
+		distance = UART_recieveByte();
+
+		/* Display Data on LCD */
+		LCD_clearScreen();
+		LCD_displayStringRowColumn(0, 0, "Temp:");
+		LCD_intToString(temp);
+		LCD_displayString(" C");
+
+		LCD_displayStringRowColumn(1, 0, "Dist:");
+		LCD_intToString(distance);
+		LCD_displayString(" cm");
+
+		LCD_displayStringRowColumn(2, 0, "Win1:");
+		if (window1 == WINDOW_CLOSED)
+			LCD_displayString("Closed");
+		else if (window1 == WINDOW_OPENED)
+			LCD_displayString("Open");
+		else
+			LCD_displayString("Unknown");
+
+		LCD_displayStringRowColumn(3, 0, "Win2:");
+		if (window2 == WINDOW_CLOSED)
+			LCD_displayString("Closed");
+		else if (window2 == WINDOW_OPENED)
+			LCD_displayString("Open");
+		else
+			LCD_displayString("Unknown");
+
+		/* Wait 10 seconds before returning */
+		g_flag_10s = 0;
+		Timer_init(&TimerConfig);
+		while (!g_flag_10s);
+		g_flag_10s = 0;
+
+		/* Ask user if he wants to repeat */
+		LCD_clearScreen();
+		LCD_displayStringRowColumn(0, 0, "Display again?");
+		LCD_displayStringRowColumn(1, 0, "Press 2 = YES");
+		LCD_displayStringRowColumn(2, 0, "Other = MENU");
+
+		uint8 key = KEYPAD_getPressedKey();
+		_delay_ms(250);
+		if (key != 2) break;
+	}
+}
+
+/* -------------------- Display Logged Faults -------------------- */
+
+void HMI_displayLoggedFaults(void)
+{
+	uint8 recvCode[5];
+	uint8 i;
+	uint8 faultFound = 0;
+	Timer_ConfigType TimerConfig = {0, 62499, TIMER1, F_CPU_64, CTC_mode};
+
+	while (1)
+	{
+		LCD_clearScreen();
+		LCD_displayStringRowColumn(0, 0, "Logged Faults:");
+		UART_sendByte(SEND_LOGGED_FAULTS);
+
+		_delay_ms(10);
+		faultFound = 0;
+
+		for (i = 0; i < 4; i++)
+			recvCode[i] = UART_recieveByte();
+		recvCode[4] = '\0';
+
+		if (strcmp((char*)recvCode, "P001") == 0)
+		{
+			LCD_displayStringRowColumn(1, 0, "P001: Too Close");
+			faultFound = 1;
+		}
+
+		for (i = 0; i < 4; i++)
+			recvCode[i] = UART_recieveByte();
+		recvCode[4] = '\0';
+
+		if (strcmp((char*)recvCode, "P002") == 0)
+		{
+			LCD_displayStringRowColumn(2, 0, "P002: Overheat");
+			faultFound = 1;
+		}
+
+		if (!faultFound)
+			LCD_displayStringRowColumn(1, 0, "No Faults Logged");
+
+		LCD_displayStringRowColumn(3, 0, "--End of List--");
+
+		g_flag_10s = 0;
+		Timer_init(&TimerConfig);
+		while (!g_flag_10s);
+		g_flag_10s = 0;
+
+		LCD_clearScreen();
+		LCD_displayStringRowColumn(0, 0, "Display again?");
+		LCD_displayStringRowColumn(1, 0, "Press 3 = YES");
+		LCD_displayStringRowColumn(2, 0, "Other = MENU");
+
+		uint8 key = KEYPAD_getPressedKey();
+		_delay_ms(250);
+		if (key != 3) break;
+	}
+}
+
+/* -------------------- Main Function -------------------- */
+
+int main(void)
+{
+	uint8 choice;
+
+	/* Configuration Structures */
+	UART_ConfigType UartConfig = {UART_8_BIT_DATA, UART_PARITY_DISABLED, UART_1_STOP_BIT, UART_BAUD_9600};
+	Timer_ConfigType TimerConfig = {0, 62499, TIMER1, F_CPU_64, CTC_mode};
+
+	/* Enable Global Interrupts */
+	SREG |= (1 << 7);
+
+	/* Initialize Drivers */
+	UART_init(&UartConfig);
+	LCD_init();
+	Timer_setCallBack(Timer_Tick, TIMER1);
+
+	/* Display Main Menu */
+	HMI_displayMainMenu();
+
+	while (1)
+	{
+		choice = KEYPAD_getPressedKey();
+		_delay_ms(300);
+
+		switch (choice)
+		{
+		case 1: /* Start Operation */
+			UART_sendByte(START_MONITORING);
+			LCD_clearScreen();
+			LCD_displayStringRowColumn(0, 0, "Monitoring Active");
+			g_flag_10s = 0;
+			Timer_init(&TimerConfig);
+			while (!g_flag_10s);
+			g_flag_10s = 0;
+			HMI_displayMainMenu();
+			break;
+
+		case 2: /* Display Live Sensor Values */
+			HMI_displayLiveData();
+			HMI_displayMainMenu();
+			break;
+
+		case 3: /* Retrieve Logged Faults */
+			HMI_displayLoggedFaults();
+			HMI_displayMainMenu();
+			break;
+
+		case 4: /* Stop Monitoring */
+			UART_sendByte(STOP_MONITORING);
+			LCD_clearScreen();
+			LCD_displayStringRowColumn(0, 0, "System Monitoring");
+			LCD_displayStringRowColumn(1, 0, "Stopped!");
+			LCD_displayStringRowColumn(2, 0, "Returning...");
+			g_flag_10s = 0;
+			Timer_init(&TimerConfig);
+			while (!g_flag_10s);
+			g_flag_10s = 0;
+			HMI_displayMainMenu();
+			break;
+
+		default:
+			break;
+		}
+	}
+}

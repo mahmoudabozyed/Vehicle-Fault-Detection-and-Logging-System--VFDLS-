@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<session version="1.0">
+<refactoring comment="Rename resource &apos;Control/APP1&apos; to &apos;APP&apos;" description="Rename resource &apos;APP1&apos;" flags="7" id="org.eclipse.ltk.core.refactoring.rename.resource" input="APP1" name="APP" stamp="1760535437568" updateReferences="true"/>
+</session>

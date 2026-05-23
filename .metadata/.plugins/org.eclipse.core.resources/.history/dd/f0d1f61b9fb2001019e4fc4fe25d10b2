@@ -1,0 +1,261 @@
+/******************************************************************************
+ *
+ * Module: HMI ECU
+ *
+ * File Name: HMI.c
+ *
+ * Description: HMI ECU for Vehicle Fault Detection System (Final Fixed Version)
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ *******************************************************************************/
+
+#include "../HAL/KEYPAD/KEYPAD.h"
+#include "../HAL/LCD/LCD.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/TIMER/TIMER.h"
+#include "../MCAL/GPIO/common_macros.h"
+#include <util/delay.h>
+#include <avr/io.h>
+
+/* ---------------------- Definitions ---------------------- */
+
+#define  WINDOW_CLOSE            0
+#define  WINDOW_OPEN             1
+
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+/* ---------------------- Global Flag ---------------------- */
+
+uint8 flag_10s = 0;
+
+/* ---------------------- Timer Callback ---------------------- */
+
+void Timer_Tick(void)
+{
+	static uint8 seconds = 0;
+	seconds++;
+	if (seconds == 10)
+	{
+		flag_10s = 1;
+		seconds = 0;
+		Timer_deInit(TIMER1);
+	}
+}
+
+/* ---------------------- LCD Main Menu ---------------------- */
+
+void Show_MainMenu(void)
+{
+	LCD_clearScreen();
+	LCD_displayString("1.Start Operation ");
+	LCD_moveCursor(1,0);
+	LCD_displayString("2.Display Values  ");
+	LCD_moveCursor(2,0);
+	LCD_displayString("3.Retrieve Faults ");
+	LCD_moveCursor(3,0);
+	LCD_displayString("4.Stop Monitoring ");
+}
+
+/* ---------------------- Main ---------------------- */
+
+int main(void)
+{
+	uint8 Choise;
+	uint8 temp;
+	uint8 Distance;
+	uint8 window1;
+	uint8 window2;
+
+	UART_ConfigType UartConfig = {UART_8_BIT_DATA, UART_PARITY_DISABLED, UART_1_STOP_BIT, UART_BAUD_9600};
+	Timer_ConfigType TimerConfig = {0, 62499, TIMER1, F_CPU_64, CTC_mode};
+
+	SREG |= (1 << 7);  // Enable global interrupts
+	UART_init(&UartConfig);
+	LCD_init();
+	Timer_setCallBack(Timer_Tick, TIMER1);
+
+	Show_MainMenu();
+
+	while(1)
+	{
+		Choise = KEYPAD_getPressedKey();
+		_delay_ms(300);
+
+		switch (Choise)
+		{
+		/* ---------------------- Case 1: Start Monitoring ---------------------- */
+		case 1:
+			UART_sendByte(START_MONITORING);
+			LCD_clearScreen();
+			LCD_displayString("Monitoring Active");
+			Timer_init(&TimerConfig);
+			while (!flag_10s);
+			flag_10s = 0;
+			Show_MainMenu();
+			break;
+
+		/* ---------------------- Case 2: Display Live Sensor Values ---------------------- */
+		case 2:
+
+			while(1)
+			{
+				/* Clear UART buffer */
+				while(BIT_IS_SET(UCSRA, RXC))
+				{
+					UART_recieveByte();  /* Discard any old data */
+				}
+
+				_delay_ms(100);
+				UART_sendByte(SEND_LIVE_SENSOR_VALUES);
+				_delay_ms(300);  /* Give Control ECU time to read sensors and send */
+
+				uint8 ready_byte = 0xFF;
+				uint16 timeout = 0;
+
+				/* Wait for I_READY */
+				while(ready_byte != I_READY && timeout < 1000)
+				{
+					if(BIT_IS_SET(UCSRA, RXC))
+					{
+						ready_byte = UART_recieveByte();
+					}
+					timeout++;
+					_delay_ms(1);
+				}
+
+				/* Read sensor data if I_READY received */
+				if(ready_byte == I_READY)
+				{
+					window1 = UART_recieveByte();
+					_delay_ms(50);
+					window2 = UART_recieveByte();
+					_delay_ms(50);
+					temp = UART_recieveByte();
+					_delay_ms(50);
+					Distance = UART_recieveByte();
+					_delay_ms(50);
+				}
+				else
+				{
+					window1 = WINDOW_CLOSE;
+					window2 = WINDOW_CLOSE;
+					temp = 0;
+					Distance = 0;
+				}
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Temp: ");
+				LCD_intToString(temp);
+				LCD_displayString(" C");
+				LCD_displayStringRowColumn(1,0,"Dist: ");
+				LCD_intToString(Distance);
+				LCD_displayString(" cm");
+				LCD_displayStringRowColumn(2,0,"Win1: ");
+				if(window1 == WINDOW_CLOSE) LCD_displayString("Closed");
+				else if(window1 == WINDOW_OPEN) LCD_displayString("Open");
+				else LCD_displayString("Unknown");
+
+				LCD_displayStringRowColumn(3,0,"Win2: ");
+				if(window2 == WINDOW_CLOSE) LCD_displayString("Closed");
+				else if(window2 == WINDOW_OPEN) LCD_displayString("Open");
+				else LCD_displayString("Unknown");
+
+				Timer_init(&TimerConfig);
+				while (!flag_10s);
+				flag_10s = 0;
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Display again?");
+				LCD_displayStringRowColumn(1,0,"Press 2 = YES");
+				LCD_displayStringRowColumn(2,0,"Other key=MENU");
+
+				uint8 key = 0;
+				while(key == 0)
+				{
+					key = KEYPAD_getPressedKey();
+					_delay_ms(100);
+				}
+				if(key != 2) break;
+			}
+			Show_MainMenu();
+			break;
+
+		/* ---------------------- Case 3: Retrieve Faults (from EEPROM) ---------------------- */
+		case 3:
+			while(1)
+			{
+				UART_sendByte(SEND_LOGGED_FAULTS);  /* ✅ FIXED: read from EEPROM not sensors */
+				_delay_ms(300);
+
+				/* Receive the 2 stored DTC codes (each 4 bytes) */
+				uint8 recv1[5], recv2[5];
+				for(uint8 i=0; i<4; i++){ recv1[i] = UART_recieveByte(); _delay_ms(20); }
+				recv1[4]='\0';
+				for(uint8 i=0; i<4; i++){ recv2[i] = UART_recieveByte(); _delay_ms(20); }
+				recv2[4]='\0';
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Logged Faults:");
+
+				uint8 line=1;
+
+				if(recv1[0]=='P' && recv1[1]=='0' && recv1[2]=='0' && recv1[3]=='2')
+				{
+					LCD_displayStringRowColumn(line++,0,"P002: OverHeat");
+				}
+				else
+				{
+					LCD_displayStringRowColumn(line++,0,"No Temp Fault");
+				}
+
+				if(recv2[0]=='P' && recv2[1]=='0' && recv2[2]=='0' && recv2[3]=='1')
+				{
+					LCD_displayStringRowColumn(line++,0,"P001: Too Close");
+				}
+				else
+				{
+					LCD_displayStringRowColumn(line++,0,"No Dist Fault");
+				}
+
+				LCD_displayStringRowColumn(3,0,"--End of List--");
+
+				Timer_init(&TimerConfig);
+				while (!flag_10s);
+				flag_10s = 0;
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Display again?");
+				LCD_displayStringRowColumn(1,0,"Press 3 = YES");
+				LCD_displayStringRowColumn(2,0,"Other key=MENU");
+
+				uint8 key = 0;
+				while(key == 0)
+				{
+					key = KEYPAD_getPressedKey();
+					_delay_ms(100);
+				}
+				if(key != 3) break;
+			}
+			Show_MainMenu();
+			break;
+
+		/* ---------------------- Case 4: Stop Monitoring ---------------------- */
+		case 4:
+			UART_sendByte(STOP_MONITORING);
+			LCD_clearScreen();
+			LCD_displayStringRowColumn(0,0,"System Monitoring");
+			LCD_displayStringRowColumn(1,0,"Stopped!");
+			LCD_displayStringRowColumn(2,0,"Returning...");
+			Timer_init(&TimerConfig);
+			while (!flag_10s);
+			flag_10s = 0;
+			Show_MainMenu();
+			break;
+		}
+	}
+}

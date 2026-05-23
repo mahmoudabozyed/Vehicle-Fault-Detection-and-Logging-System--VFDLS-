@@ -1,0 +1,85 @@
+/******************************************************************************
+ *
+ * Module: DC Motor
+ *
+ * File Name: DCMotor.c
+ *
+ * Description: Header file for the DC Motor driver
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ *******************************************************************************/
+#include "DCMotor.h"
+#include "PWM.h"
+#include "GPIO.h"
+
+void DcMotor_Init(void){
+    /* Motor 1 Initialization */
+    GPIO_setupPinDirection(MOTOR1_IN1_PORT, MOTOR1_IN1_PIN, pin_output);
+    GPIO_setupPinDirection(MOTOR1_IN2_PORT, MOTOR1_IN2_PIN, pin_output);
+    GPIO_setupPinDirection(MOTOR1_ENABLE_PORT, MOTOR1_ENABLE_PIN, pin_output);
+
+    GPIO_writePin(MOTOR1_IN1_PORT, MOTOR1_IN1_PIN, LOW);
+    GPIO_writePin(MOTOR1_IN2_PORT, MOTOR1_IN2_PIN, LOW);
+    GPIO_writePin(MOTOR1_ENABLE_PORT, MOTOR1_ENABLE_PIN, LOW);
+
+    /* Motor 2 Initialization */
+    GPIO_setupPinDirection(MOTOR2_IN1_PORT, MOTOR2_IN1_PIN, pin_output);
+    GPIO_setupPinDirection(MOTOR2_IN2_PORT, MOTOR2_IN2_PIN, pin_output);
+    GPIO_setupPinDirection(MOTOR2_ENABLE_PORT, MOTOR2_ENABLE_PIN, pin_output);
+
+    GPIO_writePin(MOTOR2_IN1_PORT, MOTOR2_IN1_PIN, LOW);
+    GPIO_writePin(MOTOR2_IN2_PORT, MOTOR2_IN2_PIN, LOW);
+    GPIO_writePin(MOTOR2_ENABLE_PORT, MOTOR2_ENABLE_PIN, LOW);
+
+    PWM_Timer0_Start(0); /* Start with 0% duty cycle */
+}
+
+void DcMotor1_Rotate(DcMotor_State state, uint8 speed){
+    switch (state){
+        case Stop:
+            GPIO_writePin(MOTOR1_IN1_PORT, MOTOR1_IN1_PIN, LOW);
+            GPIO_writePin(MOTOR1_IN2_PORT, MOTOR1_IN2_PIN, LOW);
+            break;
+        case CW:
+            GPIO_writePin(MOTOR1_IN1_PORT, MOTOR1_IN1_PIN, HIGH);
+            GPIO_writePin(MOTOR1_IN2_PORT, MOTOR1_IN2_PIN, LOW);
+            break;
+        case A_CW:
+            GPIO_writePin(MOTOR1_IN1_PORT, MOTOR1_IN1_PIN, LOW);
+            GPIO_writePin(MOTOR1_IN2_PORT, MOTOR1_IN2_PIN, HIGH);
+            break;
+    }
+
+    /* Control speed using PWM on enable pin */
+    uint8 duty_cycle = (uint8)(255 * speed / 100);
+    PWM_Timer0_Start(duty_cycle);
+
+    /* Enable the motor */
+    GPIO_writePin(MOTOR1_ENABLE_PORT, MOTOR1_ENABLE_PIN, HIGH);
+}
+
+void DcMotor2_Rotate(DcMotor_State state, uint8 speed){
+    switch (state){
+        case Stop:
+            GPIO_writePin(MOTOR2_IN1_PORT, MOTOR2_IN1_PIN, LOW);
+            GPIO_writePin(MOTOR2_IN2_PORT, MOTOR2_IN2_PIN, LOW);
+            break;
+        case CW:
+            GPIO_writePin(MOTOR2_IN1_PORT, MOTOR2_IN1_PIN, HIGH);
+            GPIO_writePin(MOTOR2_IN2_PORT, MOTOR2_IN2_PIN, LOW);
+            break;
+        case A_CW:
+            GPIO_writePin(MOTOR2_IN1_PORT, MOTOR2_IN1_PIN, LOW);
+            GPIO_writePin(MOTOR2_IN2_PORT, MOTOR2_IN2_PIN, HIGH);
+            break;
+    }
+
+    /* For Motor 2, we use direct control since we have only one PWM */
+    /* You can use software PWM or another timer if needed */
+    if(speed > 0) {
+        GPIO_writePin(MOTOR2_ENABLE_PORT, MOTOR2_ENABLE_PIN, HIGH);
+    } else {
+        GPIO_writePin(MOTOR2_ENABLE_PORT, MOTOR2_ENABLE_PIN, LOW);
+    }
+}

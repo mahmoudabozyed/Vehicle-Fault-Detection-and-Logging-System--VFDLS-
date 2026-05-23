@@ -1,0 +1,126 @@
+/******************************************************************************
+ *
+ * Module: UART
+ *
+ * File Name: UART.c
+ *
+ * Description: Source file for the UART AVR driver
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ *******************************************************************************/
+
+#include "UART.h"
+#include <avr/io.h> /* To use the UART Registers */
+#include "../../MCAL/GPIO/common_macros.h" /* To use the macros like SET_BIT */
+
+/*******************************************************************************
+ *                      Functions Definitions                                  *
+ *******************************************************************************/
+
+void UART_init(const UART_ConfigType * Config_Ptr)
+{
+	uint16 ubrr_value = 0;
+	uint8 UCSRC_value = 0;
+
+	/* U2X = 1 for double transmission speed */
+	UCSRA = (1 << U2X);
+
+	/* Enable Receiver and Transmitter */
+	UCSRB = (1 << RXEN) | (1 << TXEN);
+
+	/* URSEL must be one when writing the UCSRC */
+	UCSRC_value = (1 << URSEL);
+
+	/************************** Data Bits Configuration **************************/
+	switch (Config_Ptr->bit_data)
+	{
+	case UART_5_BIT_DATA:
+		/* UCSZ2:0 = 000 */
+		break;
+	case UART_6_BIT_DATA:
+		UCSRC_value |= (1 << UCSZ0);
+		break;
+	case UART_7_BIT_DATA:
+		UCSRC_value |= (1 << UCSZ1);
+		break;
+	case UART_8_BIT_DATA:
+		UCSRC_value |= (1 << UCSZ0) | (1 << UCSZ1);
+		break;
+	case UART_9_BIT_DATA:
+		UCSRC_value |= (1 << UCSZ0) | (1 << UCSZ1);
+		UCSRB |= (1 << UCSZ2);
+		break;
+	}
+
+	/************************** Parity Configuration **************************/
+	UCSRC_value |= (Config_Ptr->parity << UPM0);
+
+	/************************** Stop Bit Configuration **************************/
+	if (Config_Ptr->stop_bit == UART_TWO_STOP_BITS)
+	{
+		UCSRC_value |= (1 << USBS);
+	}
+
+	/* Asynchronous mode */
+	CLEAR_BIT(UCSRC_value, UMSEL);
+
+	/* Write the UCSRC final value */
+	UCSRC = UCSRC_value;
+
+	/************************** Baud Rate Setup **************************/
+	ubrr_value = (uint16)(((F_CPU / ((Config_Ptr->baud_rate) * 8UL))) - 1);
+	UBRRH = ubrr_value >> 8;
+	UBRRL = ubrr_value;
+}
+
+/*
+ * Send one byte to another UART device.
+ */
+void UART_sendByte(const uint8 data)
+{
+	while (BIT_IS_CLEAR(UCSRA, UDRE))
+	{
+	}
+	UDR = data;
+}
+
+/*
+ * Receive one byte from another UART device.
+ */
+uint8 UART_recieveByte(void)
+{
+	while (BIT_IS_CLEAR(UCSRA, RXC))
+	{
+	}
+	return UDR;
+}
+
+/*
+ * Send the required string through UART.
+ */
+void UART_sendString(const uint8 *Str)
+{
+	uint8 i = 0;
+	while (Str[i] != '\0')
+	{
+		UART_sendByte(Str[i]);
+		i++;
+	}
+}
+
+/*
+ * Receive the required string until the '#' symbol.
+ */
+void UART_receiveString(uint8 *Str)
+{
+	uint8 i = 0;
+	Str[i] = UART_recieveByte();
+	while (Str[i] != '#')
+	{
+		i++;
+		Str[i] = UART_recieveByte();
+	}
+	Str[i] = '\0';
+}
+

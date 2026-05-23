@@ -1,0 +1,68 @@
+/******************************************************************************
+ *
+ * Module: Ultrasonic Sensor
+ *
+ * File Name: Ultrasonic.c
+ *
+ * Description: Source file for the HC-SR04 Ultrasonic Sensor driver
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ *******************************************************************************/
+
+#include "Ultrasonic.h"
+#include "../../MCAL/ICU/ICU.h"
+#include "../../MCAL/GPIO/GPIO.h"
+#include <util/delay.h>
+
+ICU_ConfigType config = {2, RAISING};
+static volatile uint16 time_high = 0;
+static volatile uint8 edge_count = 0;
+
+void Ultrasonic_init(void)
+{
+	ICU_init(&config);
+	ICU_setCallBack(Ultrasonic_edgeProcessing);
+	GPIO_setupPinDirection(ULTRASONIC_TRIGGER_PORT, ULTRASONIC_TRIGGER_PIN, pin_output);
+	GPIO_setupPinDirection(ULTRASONIC_ECHO_PORT, ULTRASONIC_ECHO_PIN, pin_input);
+}
+
+void Ultrasonic_Trigger(void)
+{
+	GPIO_writePin(ULTRASONIC_TRIGGER_PORT, ULTRASONIC_TRIGGER_PIN, HIGH);
+	_delay_us(15);
+	GPIO_writePin(ULTRASONIC_TRIGGER_PORT, ULTRASONIC_TRIGGER_PIN, LOW);
+}
+
+uint8 Ultrasonic_readDistance(void)
+{
+	uint16 distance = 0;
+
+	edge_count = 0;
+	ICU_clearTimerValue();
+	ICU_setEdgeDetectionType(RAISING);
+
+	Ultrasonic_Trigger();
+
+	while (edge_count < 2);
+
+	distance = (uint16)((time_high * 0.0343) / 2.0);
+
+	return (uint8)distance+1;
+}
+
+void Ultrasonic_edgeProcessing(void)
+{
+	edge_count++;
+
+	if (edge_count == 1)
+	{
+		ICU_clearTimerValue();
+		ICU_setEdgeDetectionType(FALLING);
+	}
+	else if (edge_count == 2)
+	{
+		time_high = ICU_getInputCaptureValue();
+		ICU_setEdgeDetectionType(RAISING);
+	}
+}

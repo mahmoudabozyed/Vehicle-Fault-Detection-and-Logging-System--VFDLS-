@@ -1,0 +1,12 @@
+HAL/KEYPAD/KEYPAD.o HAL/KEYPAD/KEYPAD.o: ../HAL/KEYPAD/KEYPAD.c \
+  ../HAL/KEYPAD/../../MCAL/GPIO/GPIO.h \
+  ../HAL/KEYPAD/../../MCAL/GPIO/std_type.h ../HAL/KEYPAD/KEYPAD.h \
+  ../HAL/KEYPAD/../../MCAL/GPIO/std_type.h
+
+../HAL/KEYPAD/../../MCAL/GPIO/GPIO.h:
+
+../HAL/KEYPAD/../../MCAL/GPIO/std_type.h:
+
+../HAL/KEYPAD/KEYPAD.h:
+
+../HAL/KEYPAD/../../MCAL/GPIO/std_type.h:

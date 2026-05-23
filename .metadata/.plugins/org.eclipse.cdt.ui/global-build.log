@@ -1,0 +1,17 @@
+19:13:01 **** Incremental Build of configuration Debug for project HMI ****
+make all 
+Invoking: Print Size
+avr-size --format=avr --mcu=atmega32 HMI.elf
+AVR Memory Usage
+----------------
+Device: atmega32
+
+Program:   17070 bytes (52.1% Full)
+(.text + .data + .bootloader)
+
+Data:        412 bytes (20.1% Full)
+(.data + .bss + .noinit)
+
+
+Finished building: sizedummy
+ 

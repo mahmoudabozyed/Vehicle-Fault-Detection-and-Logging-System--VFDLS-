@@ -1,0 +1,304 @@
+/******************************************************************************
+ *
+ * Module: Control ECU
+ *
+ * Author: Mahmoud Abouzeid (edited)
+ *
+ * Description: Control ECU for Vehicle Fault Detection System
+ *
+ *******************************************************************************/
+
+#include "../MCAL/GPIO/common_macros.h"
+#include "../MCAL/GPIO/std_type.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/ADC/ADC.h"
+#include "../MCAL/TWI/TWI.h"
+#include "../HAL/ULTRASONIC/ULTRASONIC.h"
+#include "../HAL/LM35/LM35.h"
+#include "../HAL/DCMOTOR/DCMotor.h"
+#include "../HAL/EXTERNAL_EEPROM/external_eeprom.h"
+#include <avr/io.h>
+#include <util/delay.h>
+#include <string.h>
+
+/* ----------------- Definitions ----------------- */
+#define WINDOW_CLOSED            0
+#define WINDOW_OPENED            1
+
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+
+/* Button pins (on PORTC as in your original code) */
+#define BTN1_PIN PIN2_ID  /* Window1 Open */
+#define BTN2_PIN PIN3_ID  /* Window1 Close */
+#define BTN3_PIN PIN4_ID  /* Window2 Open */
+#define BTN4_PIN PIN5_ID  /* Window2 Close */
+
+/* EEPROM addresses for logging (4 bytes per DTC string 'P001' and 'P002') */
+#define EEPROM_P002_ADDR_START 0x01  /* addresses 0x01..0x04 for P002 */
+#define EEPROM_P001_ADDR_START 0x05  /* addresses 0x05..0x08 for P001 */
+
+/* Helper: find next free block to append DTC (optional); here we keep fixed slots per spec */
+
+/* ----------------- Globals ----------------- */
+volatile uint8 system_active = 1;
+
+/* ----------------- Utility functions ----------------- */
+
+/* write DTC string to EEPROM only if not already present in its slot */
+static void log_dtc_once(uint16 slot_start_addr, const char *dtc) {
+	uint8 buf[4];
+	uint8 i;
+	uint8 found = 1;
+
+	/* read existing 4 bytes */
+	for (i = 0; i < 4; i++) {
+		EEPROM_readByte(slot_start_addr + i, &buf[i]);
+	}
+
+	/* if any byte is 0xFF (erased) or differs, we consider not present */
+	for (i = 0; i < 4; i++) {
+		if (buf[i] != (uint8) dtc[i]) {
+			found = 0;
+			break;
+		}
+	}
+	if (!found) {
+		for (i = 0; i < 4; i++) {
+			EEPROM_writeByte(slot_start_addr + i, (uint8) dtc[i]);
+			_delay_ms(10); /* small delay to ensure EEPROM write completes */
+		}
+	}
+}
+
+/* read a 4-byte DTC from EEPROM into buffer (null-terminated) */
+static void read_dtc_from_eeprom(uint16 slot_start_addr,
+		char *out_buf /* size >=5 */) {
+	uint8 i;
+	for (i = 0; i < 4; i++) {
+		EEPROM_readByte(slot_start_addr + i, (uint8*) &out_buf[i]);
+	}
+	out_buf[4] = '\0';
+}
+
+/* ----------------- Main ----------------- */
+int main(void) {
+	/* Config structs */
+	TWI_ConfigType twi_config = { 0x02, TWI_BIT_RATE_400K };
+	UART_ConfigType uart_config = { UART_8_BIT_DATA, UART_PARITY_DISABLED,
+			UART_1_STOP_BIT, UART_BAUD_9600 };
+	ADC_ConfigType adc_config = { ADC_REF_AVCC, ADC_PRESCALER_128 };
+
+	/* runtime variables */
+	uint8 command = 0;
+	uint16 adc_raw;
+	uint8 temp_value = 0;
+	uint16 distance = 0;
+	uint8 window1_state = WINDOW_CLOSED;
+	uint8 window2_state = WINDOW_CLOSED;
+
+	/* button pressed state: 1 = pressed, 0 = released (active-low) */
+	uint8 btn1 = 0, btn2 = 0, btn3 = 0, btn4 = 0;
+	/* previous states for edge detection */
+	uint8 prev_btn1 = 0, prev_btn2 = 0, prev_btn3 = 0, prev_btn4 = 0;
+
+	/* initialize drivers */
+	TWI_init(&twi_config);
+	UART_init(&uart_config);
+	ADC_init(&adc_config);
+	_delay_ms(10);  /* Allow ADC to stabilize */
+	
+	/* Dummy read to stabilize ADC */
+	adc_raw = ADC_readChannel(1);
+	_delay_ms(10);
+	
+	Ultrasonic_init();
+	DcMotor_Init(); /* ensure this configures motor control pins */
+
+	/* stop motors initially */
+	DcMotor1_Rotate(MOTOR_STOP);
+	DcMotor2_Rotate(MOTOR_STOP);
+
+	/* Setup button pins with pull-up on PORTC PIN2..PIN5 */
+	for (uint8 i = BTN1_PIN; i <= BTN4_PIN; i++) {
+		GPIO_setupPinDirection(PORTC_ID, i, pin_input);
+		GPIO_writePin(PORTC_ID, i, HIGH); /* enable pull-up */
+	}
+
+	/* Clear EEPROM slots (optional) - uncomment if you want empty on each power cycle */
+	/* for (uint16 addr = EEPROM_P002_ADDR_START; addr <= EEPROM_P001_ADDR_START+3; addr++) EEPROM_writeByte(addr, 0xFF); */
+
+	/* small settle delays */
+	_delay_ms(100);
+
+	/* enable global interrupts if any drivers require them */
+	SREG |= (1 << 7);
+
+	/* Main loop */
+	while (1) {
+		/* non-blocking: check if a byte is received in UART */
+		if (BIT_IS_SET(UCSRA, RXC)) {
+			command = UART_recieveByte();
+		}
+
+		/* read buttons (active-low) */
+		btn1 = BIT_IS_CLEAR(PINC, PIN2_ID) ? 1 : 0; /* open window1 */
+		btn2 = BIT_IS_CLEAR(PINC, PIN3_ID) ? 1 : 0; /* close window1 */
+		btn3 = BIT_IS_CLEAR(PINC, PIN4_ID) ? 1 : 0; /* open window2 */
+		btn4 = BIT_IS_CLEAR(PINC, PIN5_ID) ? 1 : 0; /* close window2 */
+
+		/* simple debounce: require stable pressed for small delay */
+		if (btn1 && (btn1 == prev_btn1)) { /* stable */
+		}
+		if (btn2 && (btn2 == prev_btn2)) {
+		}
+		if (btn3 && (btn3 == prev_btn3)) {
+		}
+		if (btn4 && (btn4 == prev_btn4)) {
+		}
+
+		/* Edge detection for setting the logical window state (toggle on edge if needed)
+		 Here we set state on press edge (rising from 0->1). prev_btn* holds previous sampled press state. */
+		if (btn1 && !prev_btn1) /* just pressed: open window1 */
+		{
+			window1_state = WINDOW_OPENED;
+		} else if (btn2 && !prev_btn2) /* just pressed: close window1 */
+		{
+			window1_state = WINDOW_CLOSED;
+		}
+
+		if (btn3 && !prev_btn3) /* open window2 */
+		{
+			window2_state = WINDOW_OPENED;
+		} else if (btn4 && !prev_btn4) /* close window2 */
+		{
+			window2_state = WINDOW_CLOSED;
+		}
+
+		/* update motors according to *current* button holds (so motors run while pressed) */
+		if (btn1)
+			DcMotor1_Rotate(MOTOR_CW); /* open */
+		else if (btn2)
+			DcMotor1_Rotate(MOTOR_CCW); /* close */
+		else
+			DcMotor1_Rotate(MOTOR_STOP);
+
+		if (btn3)
+			DcMotor2_Rotate(MOTOR_CW);
+		else if (btn4)
+			DcMotor2_Rotate(MOTOR_CCW);
+		else
+			DcMotor2_Rotate(MOTOR_STOP);
+
+		/* store current button states as previous for next loop (simple debounce/time sampling) */
+		prev_btn1 = btn1;
+		prev_btn2 = btn2;
+		prev_btn3 = btn3;
+		prev_btn4 = btn4;
+
+		/* process a received command */
+		if (command != 0) {
+			switch (command) {
+			case START_MONITORING:
+				/* re-enable sensors if needed */
+				ADC_init(&adc_config);
+				_delay_ms(50);  /* Give ADC time to stabilize */
+				Ultrasonic_init();
+				system_active = 1;
+				command = 0;
+				break;
+
+			case SEND_LIVE_SENSOR_VALUES:
+				if (system_active) {
+					/* Read temperature (LM35_getTemperature likely returns degree C as uint8) */
+					temp_value = LM35_getTemperature(); /* assume 0..120 */
+					
+					/* Debug: Force a test value if temp is 0 */
+					if(temp_value == 0)
+					{
+						temp_value = 25; /* Test value for debugging */
+					}
+					
+					_delay_ms(5);
+
+					/* Read ultrasonic distance (cm) */
+					distance = Ultrasonic_readDistance();
+					_delay_ms(5);
+
+					/* sanitize distance to fit in 0..255 for uint8 send */
+					if (distance > 255)
+						distance = 255;
+
+					/* Fault detection & logging: log once per slot */
+					if (temp_value > 90) {
+						log_dtc_once(EEPROM_P002_ADDR_START, "P002"); /* engine high temp */
+					}
+
+					if (distance > 0 && distance < 10) /* distance < 10cm */
+					{
+						log_dtc_once(EEPROM_P001_ADDR_START, "P001"); /* accident might happen */
+					}
+
+					/* Send sensor data to HMI: protocol -> I_READY, window1, window2, temp, distance (bytes) */
+					UART_sendByte(I_READY);
+					_delay_ms(2);
+					UART_sendByte(window1_state);
+					_delay_ms(2);
+					UART_sendByte(window2_state);
+					_delay_ms(2);
+					UART_sendByte(temp_value);
+					_delay_ms(2);
+					UART_sendByte((uint8) distance);
+				} else {
+					/* send not ready / zeros */
+					UART_sendByte(0xFF);
+					_delay_ms(2);
+					UART_sendByte(WINDOW_CLOSED);
+					_delay_ms(2);
+					UART_sendByte(WINDOW_CLOSED);
+					_delay_ms(2);
+					UART_sendByte(0);
+					_delay_ms(2);
+					UART_sendByte(0);
+				}
+				command = 0;
+				break;
+
+			case SEND_LOGGED_FAULTS: {
+				/* Read and send P002 slot first (addresses 0x01..0x04) then P001 (0x05..0x08).
+				 This matches HMI expectation (it was reading two 4-byte fields). */
+				char dtc_buf[5];
+				read_dtc_from_eeprom(EEPROM_P002_ADDR_START, dtc_buf);
+				for (uint8 i = 0; i < 4; i++) {
+					UART_sendByte((uint8) dtc_buf[i]);
+					_delay_ms(2);
+				}
+				read_dtc_from_eeprom(EEPROM_P001_ADDR_START, dtc_buf);
+				for (uint8 i = 0; i < 4; i++) {
+					UART_sendByte((uint8) dtc_buf[i]);
+					_delay_ms(2);
+				}
+				command = 0;
+				break;
+			}
+
+			case STOP_MONITORING:
+				system_active = 0;
+				command = 0;
+				break;
+
+			default:
+				/* unknown command: ignore */
+				command = 0;
+				break;
+			} /* switch */
+		} /* if(command) */
+
+		_delay_ms(50); /* main loop pacing and coarse debounce */
+	} /* while(1) */
+
+	return 0;
+}

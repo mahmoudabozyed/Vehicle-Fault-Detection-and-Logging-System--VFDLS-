@@ -1,0 +1,56 @@
+/******************************************************************************
+ *
+ * Module: Control ECU Main (Simplified - Two Motors)
+ *
+ * Author: Mahmoud Abouzeid
+ *
+ * Description:
+ * This program runs on the Control ECU of the Vehicle Fault Detection System.
+ * It monitors temperature (LM35) and distance (Ultrasonic) sensors, controls
+ * two DC motors, logs detected faults into the external EEPROM, and communicates
+ * with the HMI ECU via UART.
+ *
+ *******************************************************************************/
+
+#include "../HAL/LM35/LM35.h"
+#include "../HAL/Ultrasonic/Ultrasonic.h"
+#include "../HAL/DCMotor/DCMotor.h"
+#include "../HAL/Button/Button.h"
+#include "../MCAL/UART/UART.h"
+#include <util/delay.h>
+
+int main(void)
+{
+    UART_ConfigType uart = {UART_8_BIT_DATA, UART_PARITY_DISABLED, UART_1_STOP_BIT, UART_BAUD_9600};
+    UART_init(&uart);
+
+    ADC_ConfigType adc = {ADC_REF_AVCC, ADC_PRESCALER_8};
+    ADC_init(&adc);
+
+    Ultrasonic_init();
+    DcMotor_Init();
+    Button_Init(PORTC_ID, PIN0_ID); // Example button
+    Button_Init(PORTC_ID, PIN1_ID);
+
+    UART_sendString("Testing sensors...\r\n");
+
+    while(1)
+    {
+        uint8 temp = LM35_getTemperature();
+        uint16 dist = Ultrasonic_readDistance();
+
+        UART_sendString("Temp=");
+        UART_sendByte(temp);
+        UART_sendString(" | Dist=");
+        UART_sendByte((uint8)dist);
+        UART_sendString("\r\n");
+
+        if (dist < 10) DcMotor1_Rotate(CW, 100);
+        else DcMotor1_Rotate(Stop, 0);
+
+        if (Button_Read(PORTC_ID, PIN0_ID) == BUTTON_PRESSED)
+            UART_sendString("Button Pressed!\r\n");
+
+        _delay_ms(1000);
+    }
+}

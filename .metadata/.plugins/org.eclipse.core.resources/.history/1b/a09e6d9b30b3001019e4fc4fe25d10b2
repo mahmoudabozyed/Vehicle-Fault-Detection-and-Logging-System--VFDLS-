@@ -1,0 +1,247 @@
+/******************************************************************************
+ * HMI ECU - Revised (robust UART receive + flush)
+ *******************************************************************************/
+
+#include "../HAL/KEYPAD/KEYPAD.h"
+#include "../HAL/LCD/LCD.h"
+#include "../MCAL/UART/UART.h"
+#include "../MCAL/TIMER/TIMER.h"
+#include "../MCAL/GPIO/common_macros.h"
+#include <util/delay.h>
+#include <avr/io.h>
+
+#define  WINDOW_CLOSE            0
+#define  WINDOW_OPEN             1
+
+#define I_READY                  0x01
+#define START_MONITORING         0x10
+#define SEND_LIVE_SENSOR_VALUES  0x20
+#define SEND_LOGGED_FAULTS       0x30
+#define STOP_MONITORING          0x40
+#define CLEAR_EEPROM             0x50
+
+uint8 flag_10s = 0;
+
+/* Timer callback (10s) */
+void Timer_Tick(void)
+{
+	static uint8 seconds = 0;
+	seconds++;
+	if (seconds == 10)
+	{
+		flag_10s = 1;
+		seconds = 0;
+		Timer_deInit(TIMER1);
+	}
+}
+
+void Show_MainMenu(void)
+{
+	LCD_clearScreen();
+	LCD_displayString("1.Start Operation ");
+	LCD_moveCursor(1,0);
+	LCD_displayString("2.Display Values  ");
+	LCD_moveCursor(2,0);
+	LCD_displayString("3.Retrieve Faults ");
+	LCD_moveCursor(3,0);
+	LCD_displayString("4.Stop Monitoring ");
+}
+
+/* Blocking receive with timeout (ms). returns 0xFF on timeout */
+uint8 UART_receive_with_timeout(uint16 timeout_ms)
+{
+	uint16 t = 0;
+	while (!BIT_IS_SET(UCSRA, RXC))
+	{
+		_delay_ms(1);
+		t++;
+		if (t >= timeout_ms) return 0xFF;
+	}
+	return UART_recieveByte();
+}
+
+/* Flush any pending RX bytes */
+void UART_flush_rx(void)
+{
+	while (BIT_IS_SET(UCSRA, RXC))
+	{
+		(void)UART_recieveByte();
+		_delay_ms(1);
+	}
+}
+
+int main(void)
+{
+	uint8 Choise;
+	uint8 temp;
+	uint8 Distance;
+	uint8 window1;
+	uint8 window2;
+	uint8 f_temp = 0;
+	uint8 f_dis = 0;
+
+	UART_ConfigType UartConfig = {UART_8_BIT_DATA, UART_PARITY_DISABLED, UART_1_STOP_BIT, UART_BAUD_9600};
+	Timer_ConfigType TimerConfig = {0, 62499, TIMER1, F_CPU_64, CTC_mode};
+
+	SREG |= (1 << 7);
+	UART_init(&UartConfig);
+	LCD_init();
+	Timer_setCallBack(Timer_Tick, TIMER1);
+
+	Show_MainMenu();
+
+	while(1)
+	{
+		Choise = KEYPAD_getPressedKey();
+		_delay_ms(300);
+
+		switch (Choise)
+		{
+		case 1:
+			UART_sendByte(START_MONITORING);
+			LCD_clearScreen();
+			LCD_displayString("Monitoring Active");
+			Timer_init(&TimerConfig);
+			while (!flag_10s);
+			flag_10s = 0;
+			Show_MainMenu();
+			break;
+
+		case 2:
+			while(1)
+			{
+				/* flush old bytes */
+				UART_flush_rx();
+
+				_delay_ms(50);
+				UART_sendByte(SEND_LIVE_SENSOR_VALUES);
+
+				/* Wait for I_READY (timeout 1000ms) */
+				uint8 ready = UART_receive_with_timeout(1000);
+				if (ready != I_READY)
+				{
+					/* timeout or bad response -> defaults */
+					window1 = WINDOW_CLOSE;
+					window2 = WINDOW_CLOSE;
+					temp = 0;
+					Distance = 0;
+				}
+				else
+				{
+					/* read each byte with small per-byte timeout */
+					uint8 b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) window1 = WINDOW_CLOSE; else window1 = b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) window2 = WINDOW_CLOSE; else window2 = b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) temp = 0; else temp = b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) Distance = 0; else Distance = b;
+				}
+
+				/* Display */
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Temp: ");
+				LCD_intToString(temp);
+				LCD_displayString(" C");
+
+				LCD_displayStringRowColumn(1,0,"Dist: ");
+				LCD_intToString(Distance);
+				LCD_displayString(" cm");
+
+				LCD_displayStringRowColumn(2,0,"Win1: ");
+				if(window1 == WINDOW_CLOSE) LCD_displayString("Closed");
+				else if(window1 == WINDOW_OPEN) LCD_displayString("Open");
+				else LCD_displayString("N/A");
+
+				LCD_displayStringRowColumn(3,0,"Win2: ");
+				if(window2 == WINDOW_CLOSE) LCD_displayString("Closed");
+				else if(window2 == WINDOW_OPEN) LCD_displayString("Open");
+				else LCD_displayString("N/A");
+
+				/* Wait 10s */
+				Timer_init(&TimerConfig);
+				while (!flag_10s);
+				flag_10s = 0;
+
+				/* Ask to repeat */
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Display again?");
+				LCD_displayStringRowColumn(1,0,"Press 2 = YES");
+				LCD_displayStringRowColumn(2,0,"Other = MENU");
+
+				uint8 key = 0;
+				while(key == 0)
+				{
+					key = KEYPAD_getPressedKey();
+					_delay_ms(100);
+				}
+				if(key != 2) break;
+			}
+			Show_MainMenu();
+			break;
+
+		case 3:
+			while(1)
+			{
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Checking Faults...");
+				_delay_ms(200);
+
+				/* Ask control for live values */
+				UART_flush_rx();
+				UART_sendByte(SEND_LIVE_SENSOR_VALUES);
+
+				/* wait for I_READY */
+				uint8 ready = UART_receive_with_timeout(1000);
+				if (ready != I_READY)
+				{
+					temp = 0; Distance = 0;
+				}
+				else
+				{
+					uint8 b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) window1 = WINDOW_CLOSE; else window1 = b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) window2 = WINDOW_CLOSE; else window2 = b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) temp = 0; else temp = b;
+					b = UART_receive_with_timeout(200); if (b == 0xFF) Distance = 0; else Distance = b;
+				}
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Logged Faults:");
+				if (temp > 90) LCD_displayStringRowColumn(1,0,"p002: OverHeat"); else LCD_displayStringRowColumn(1,0,"No Temp Fault");
+				if (Distance < 10 && Distance > 0) LCD_displayStringRowColumn(2,0,"p001: TooClose"); else LCD_displayStringRowColumn(2,0,"No Dist Fault");
+				LCD_displayStringRowColumn(3,0,"End of List");
+
+				/* wait 10s */
+				Timer_init(&TimerConfig);
+				while (!flag_10s);
+				flag_10s = 0;
+
+				LCD_clearScreen();
+				LCD_displayStringRowColumn(0,0,"Display again?");
+				LCD_displayStringRowColumn(1,0,"Press 3 = YES");
+				LCD_displayStringRowColumn(2,0,"Other key=MENU");
+				if(KEYPAD_getPressedKey() != 3) break;
+			}
+			Show_MainMenu();
+			break;
+
+		case 4:
+			/* Stop & optionally clear EEPROM (your choice) */
+			UART_sendByte(STOP_MONITORING);
+			_delay_ms(50);
+			UART_sendByte(CLEAR_EEPROM); /* Remove this line if you DON'T want auto-clear */
+			LCD_clearScreen();
+			LCD_displayStringRowColumn(0,0,"System Monitoring");
+			LCD_displayStringRowColumn(1,0,"Stopped!");
+			LCD_displayStringRowColumn(2,0,"Returning Menu");
+
+			/* Stop timer then wait 10s to return */
+			Timer_deInit(TIMER1);
+			Timer_init(&TimerConfig);
+			while (!flag_10s);
+			flag_10s = 0;
+
+			Show_MainMenu();
+			break;
+		}
+	}
+}
